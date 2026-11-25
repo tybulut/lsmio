@@ -322,12 +322,17 @@ done
 # Optional out-of-tree builds. If $HOME/builds exists, the build tree
 # lives in $HOME/builds/lsmio-<name>/build and ./build is a symlink to
 # it. <name> is the checked-out branch, detached-<path hash>, or
-# nogit-<path hash>, so each branch keeps its own tree. Otherwise ./build is a
-# normal in-tree directory.
+# nogit-<path hash>, so each branch keeps its own tree. Without the scratch
+# root, ./build is a normal in-tree directory. A symlink at $HOME/builds counts
+# as the scratch root even when it dangles (e.g. to an unmounted disk). When the
+# scratch root exists but the tree can't be created or written (a failed disk, a
+# read-only mount, a dangling symlink), build.sh stops with an error: falling
+# back would silently rebuild everything in-tree, and the next run with the
+# disk back would delete that in-tree build again.
 SCRATCH_ROOT="$HOME/builds"
 SCRATCH_DIR=""
 PROF_DIR=""
-if [ -d "$SCRATCH_ROOT" ]; then
+if [ -d "$SCRATCH_ROOT" ] || [ -L "$SCRATCH_ROOT" ]; then
   _path_hash=$(printf '%s' "$(pwd -P)" | shasum | cut -c1-8)
   # Use git only if this directory is itself the repo root; a non-git copy
   # nested inside another repo would otherwise inherit that repo's branch.
@@ -340,11 +345,19 @@ if [ -d "$SCRATCH_ROOT" ]; then
     _name="detached-$_path_hash"
   fi
   _scratch_dir="$SCRATCH_ROOT/lsmio-$(printf '%s' "$_name" | tr -c 'A-Za-z0-9._-' '-')"
-  if mkdir -p "$_scratch_dir/build" "$_scratch_dir/prof" 2>/dev/null && [ -w "$_scratch_dir" ]; then
+  if _mkdir_err=$(mkdir -p "$_scratch_dir/build" "$_scratch_dir/prof" 2>&1) \
+     && [ -w "$_scratch_dir" ]; then
     SCRATCH_DIR="$_scratch_dir"
     PROF_DIR="$_scratch_dir/prof"
   else
-    log_err "WARNING: $SCRATCH_ROOT is not writable; using the in-tree build directory."
+    _mkdir_err=${_mkdir_err%%$'\n'*}
+    log_err "ERROR: cannot create or write the out-of-tree build directory"
+    log_err "       $_scratch_dir:"
+    log_err "       ${_mkdir_err:-$_scratch_dir is not writable}"
+    log_err "       Out-of-tree builds are on because $SCRATCH_ROOT exists."
+    log_err "       Fix the disk or its permissions, or remove or rename"
+    log_err "       $SCRATCH_ROOT to build in-tree."
+    exit 1
   fi
 fi
 
