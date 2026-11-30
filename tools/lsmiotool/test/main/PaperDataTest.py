@@ -306,6 +306,83 @@ class PaperDataFormatTest(unittest.TestCase):
         self.assertIn("is not NA, an integer or a decimal", str(f_ctx.exception))
         self.assertIn("column 'Stonewall(MiB)'", str(f_ctx.exception))
 
+    def testEpocppRowsFormatBandwidthsRuntimesAndCosts(self) -> None:
+        """epocpp-bw uses two decimals; epocpp-runtime and epocpp-cost use six; optional
+        integer and trailing columns validate cleanly."""
+        f_bw = [
+            "02",
+            "4",
+            "1M",
+            "write",
+            "1026",
+            "969.445",
+            "777.08",
+            "010",
+            "",
+            "NA",
+            "ok",
+            "968.245",
+            "",
+        ]
+        self.assertEqual(
+            paperdata.formatRow("epocpp-bw", f_bw),
+            [
+                "2",
+                "4",
+                "1M",
+                "write",
+                "1026.00",
+                "969.45",
+                "777.08",
+                "10",
+                "",
+                "NA",
+                "ok",
+                "968.25",
+                "",
+            ],
+        )
+        # 11-column pre-Effective/StallFactor report pads trailing two empty cells
+        self.assertEqual(paperdata.formatRow("epocpp-bw", f_bw[:11])[11:], ["", ""])
+        f_rt = [
+            "1",
+            "4",
+            "1M",
+            "runtime",
+            "7.0441615",
+            "",
+            "7.5",
+            "10",
+            "1107296256",
+            "0",
+            "ok",
+            "",
+            "",
+        ]
+        self.assertEqual(
+            paperdata.formatRow("epocpp-runtime", f_rt)[:7],
+            ["1", "4", "1M", "runtime", "7.044162", "0.000000", "7.500000"],
+        )
+        f_cost = ["2", "4", "1M", "native", "2.356774", "1.220275", "1.1364995"]
+        self.assertEqual(
+            paperdata.formatRow("epocpp-cost", f_cost),
+            ["2", "4", "1M", "native", "2.356774", "1.220275", "1.136500"],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.formatRow(
+                "epocpp-runtime",
+                ["1", "4", "1M", "runtime", "1e30", "1", "1", "10", "0", "0", "ok"],
+            )
+        self.assertIn("too large to write with 6 decimals", str(f_ctx.exception))
+        for f_bad_runs in ("1.5", "ten"):
+            with self.subTest(f_bad_runs=f_bad_runs):
+                f_bad = list(f_bw)
+                f_bad[7] = f_bad_runs
+                with self.assertRaises(PaperDataError) as f_ctx:
+                    paperdata.formatRow("epocpp-bw", f_bad)
+                self.assertIn("is not NA, empty or an integer", str(f_ctx.exception))
+                self.assertIn("column 'Runs'", str(f_ctx.exception))
+
 
 class PaperDataBuildTest(unittest.TestCase):
     """buildDataset: sorting, stitching and placeholders."""
@@ -674,6 +751,76 @@ class PaperDataBuildTest(unittest.TestCase):
         )
         self.assertEqual(f_result.padded, [(1, 4, "1M", "write")])
         self.assertEqual(f_result.placeholders, [])
+
+    def testEpocppElevenColumnReportIsNotPaddedAndPlaceholdersRespectPrecision(
+        self,
+    ) -> None:
+        """An 11-column epocpp report (without Effective/StallFactor) is complete; a shorter
+        one is flagged as padded, and epocpp placeholders write NA settings."""
+        writeReport(
+            self.m_dir,
+            "epbw",
+            "epocpp-report.csv",
+            [
+                [
+                    "2",
+                    "4",
+                    "1M",
+                    "write",
+                    "1026.00",
+                    "969.44",
+                    "777.08",
+                    "10",
+                    "100",
+                    "200",
+                    "ok",
+                ]
+            ],
+        )
+        f_res = paperdata.buildDataset(
+            DatasetSpec(
+                "bw.tsv",
+                "epocpp-bw",
+                "epbw",
+                f_grid=Selection([1, 2], [4], ["1M"], ["write"]),
+                f_fill=paperdata.FILL_ZERO,
+            ),
+            self.m_dir,
+        )
+        self.assertEqual(f_res.padded, [])
+        self.assertEqual(
+            f_res.lines[1],
+            "1\t4\t1M\twrite\t0.00\t0.00\t0.00" + "\tNA" * 6,
+        )
+        writeReport(
+            self.m_dir,
+            "epshort",
+            "epocpp-report.csv",
+            [["2", "4", "1M", "write", "1026.00", "969.44", "777.08", "10"]],
+        )
+        f_short = paperdata.buildDataset(
+            DatasetSpec("s.tsv", "epocpp-bw", "epshort"), self.m_dir
+        )
+        self.assertEqual(f_short.padded, [(2, 4, "1M", "write")])
+        writeReport(
+            self.m_dir,
+            "epcost",
+            "epocpp-cost.csv",
+            [["2", "4", "1M", "native", "2.35", "1.22", "1.13"]],
+        )
+        f_cost = paperdata.buildDataset(
+            DatasetSpec(
+                "c.tsv",
+                "epocpp-cost",
+                "epcost",
+                f_grid=Selection([1, 2], [4], ["1M"], ["native"]),
+                f_fill=paperdata.FILL_ZERO,
+            ),
+            self.m_dir,
+        )
+        self.assertEqual(
+            f_cost.lines[1], "1\t4\t1M\tnative\t0.000000\t0.000000\t0.000000"
+        )
 
     def rebuild(self) -> DatasetSpec:
         return DatasetSpec(
@@ -1572,6 +1719,49 @@ class PaperSourcesTest(unittest.TestCase):
         f_doc["figures"] = ["x"]
         self.assertRejected(f_doc, "must be an object")
 
+    def testSeriesOpFollowsDatasetKind(self) -> None:
+        """epocpp-runtime series take 'runtime'; epocpp-cost series take a backend name."""
+        f_doc = {
+            "schema": 1,
+            "datasets": [
+                {"output": "rt.tsv", "kind": "epocpp-runtime", "source": "s1"},
+                {"output": "cost.tsv", "kind": "epocpp-cost", "source": "s2"},
+            ],
+            "figures": [
+                {
+                    "file": "f.pdf",
+                    "title": "T",
+                    "y_label": "Y",
+                    "series": [
+                        {
+                            "label": "RT",
+                            "dataset": "rt.tsv",
+                            "stripes": 4,
+                            "block_size": "1M",
+                            "op": "runtime",
+                        },
+                        {
+                            "label": "C",
+                            "dataset": "cost.tsv",
+                            "stripes": 4,
+                            "block_size": "1M",
+                            "op": "native",
+                        },
+                    ],
+                }
+            ],
+        }
+        f_loaded = self.load(f_doc)
+        self.assertEqual(len(f_loaded.figures[0].series), 2)
+        f_bad_rt = json.loads(json.dumps(f_doc))
+        f_bad_rt["figures"][0]["series"][0]["op"] = "write"
+        self.assertRejected(f_bad_rt, "must be 'runtime'")
+        f_bad_cost = json.loads(json.dumps(f_doc))
+        f_bad_cost["figures"][0]["series"][1]["op"] = "write"
+        self.assertRejected(
+            f_bad_cost, "must be 'adios2', 'native', 'plugin' or 'posix'"
+        )
+
 
 class PaperDataReadSeriesTest(unittest.TestCase):
     """readSeries: the points of one series of a TSV."""
@@ -1596,6 +1786,18 @@ class PaperDataReadSeriesTest(unittest.TestCase):
             )
             f_none = paperdata.SeriesSpec("L", "x.tsv", 4, "8M", "write")
             self.assertEqual(paperdata.readSeries(f_path, f_none), ([], []))
+        with tempfile.TemporaryDirectory() as f_dir:
+            f_cost_path = os.path.join(f_dir, "cost.tsv")
+            with open(f_cost_path, "w", newline="") as f_file:
+                f_file.write(
+                    "N\tStripes\tBlockSize\tBackend\tBestRuntime\tBaseline\tIOCost\r\n"
+                )
+                f_file.write("2\t4\t1M\tnative\t2.35\t1.22\t1.13\r\n")
+                f_file.write("4\t4\t1M\tnative\t1.90\r\n")
+            f_cost_series = paperdata.SeriesSpec("N", "cost.tsv", 4, "1M", "native", 6)
+            self.assertEqual(
+                paperdata.readSeries(f_cost_path, f_cost_series), ([2], [1.13])
+            )
 
     def testMissingTsvIsAnError(self) -> None:
         """A TSV that 'latex data' has not written is reported."""
@@ -1623,7 +1825,19 @@ class PaperDataReadSeriesTest(unittest.TestCase):
 @unittest.skipUnless(_HAVE_YAML, _NO_YAML)
 @unittest.skipUnless(
     os.path.isfile(os.path.join(_REPO_ROOT, "docs", "paper-journal", "sources.yaml"))
-    and os.path.isdir(os.path.join(_REPO_ROOT, "lsmio-data", "synthetic", "viking")),
+    and all(
+        os.path.isdir(os.path.join(_REPO_ROOT, "lsmio-data", *f_parts))
+        for f_parts in (
+            ("synthetic", "viking"),
+            ("synthetic", "viking2.metadata.struggles"),
+            ("synthetic", "viking2.baking"),
+            ("synthetic", "viking2.rebuild"),
+            ("synthetic", "archer2"),
+            ("apps", "epocpp.archer2"),
+            ("apps", "epocpp.viking2.later"),
+            ("apps", "epocpp.viking2.rebuild"),
+        )
+    ),
     "the paper's sources.yaml or the lsmio-data archive is not checked out",
 )
 class PaperDataGoldenTest(unittest.TestCase):
@@ -1637,11 +1851,11 @@ class PaperDataGoldenTest(unittest.TestCase):
             with patch.object(paperdata.Console, "warning"):
                 f_results = paperdata.generate(
                     f_sources,
-                    os.path.join(_REPO_ROOT, "lsmio-data", "synthetic"),
+                    os.path.join(_REPO_ROOT, "lsmio-data"),
                     f_out,
                 )
-            # The paper's 7, then 31 of the later runs (Viking2 and Archer2)
-            self.assertEqual(len(f_results), 38)
+            # 38 earlier synthetic + 28 new synthetic (Viking2 v2 & Archer2) + 30 EPOC++ = 96
+            self.assertEqual(len(f_results), 96)
             for f_result in f_results:
                 f_name = f_result.spec.output
                 with open(os.path.join(f_out, f_name), "rb") as f_new:
@@ -1650,27 +1864,30 @@ class PaperDataGoldenTest(unittest.TestCase):
 
     def testTheMissingRunsAreThePlaceholders(self) -> None:
         """The paper's HDF5 TSV has four placeholders, the runs that never completed; of
-        the later runs, Viking2 - Baking's HDF5 collective has no 8-node run and Archer2's
-        SSD runs have no 24-node run."""
+        the later runs, Viking2 - Baking's HDF5 collective has no 8-node run, Archer2's
+        SSD LSMIO runs have no 24-node run, Viking2 - Metadata Struggles EPOC++ has no 1- or
+        48-node run, and Viking2 v2 EPOC++ has no 1-node run."""
         f_paper = os.path.join(_REPO_ROOT, "docs", "paper-journal")
         f_sources = paperdata.loadSources(os.path.join(f_paper, "sources.yaml"))
         with tempfile.TemporaryDirectory() as f_out:
             with patch.object(paperdata.Console, "warning"):
                 f_results = paperdata.generate(
                     f_sources,
-                    os.path.join(_REPO_ROOT, "lsmio-data", "synthetic"),
+                    os.path.join(_REPO_ROOT, "lsmio-data"),
                     f_out,
                 )
         f_gaps = {
             f_r.spec.output: f_r.placeholders for f_r in f_results if f_r.placeholders
         }
 
-        def wholeNode(f_node: int) -> list:
+        def wholeNode(
+            f_node: int, f_ops: tuple = ("read", "write")
+        ) -> list:
             return [
                 (f_node, f_stripes, f_size, f_op)
                 for f_stripes in (4, 16)
                 for f_size in ("1M", "64K", "8M")
-                for f_op in ("read", "write")
+                for f_op in f_ops
             ]
 
         f_expected = {
@@ -1684,6 +1901,26 @@ class PaperDataGoldenTest(unittest.TestCase):
         }
         for f_name in ("base", "adios", "plugin", "native"):
             f_expected[f"archer2/ssd/bm/lsm-report-{f_name}.tsv"] = wholeNode(24)
+        f_epoc_arms = ("posix", "adios2", "plugin", "native")
+        for f_arm in f_epoc_arms:
+            f_expected[
+                f"epocpp/viking2-metadata/hdd/bw/epocpp-report-{f_arm}.tsv"
+            ] = wholeNode(1) + wholeNode(48)
+            f_expected[
+                f"epocpp/viking2-v2/hdd/bw/epocpp-report-{f_arm}.tsv"
+            ] = wholeNode(1)
+        for f_arm in ("baseline",) + f_epoc_arms:
+            f_expected[
+                f"epocpp/viking2-metadata/hdd/runtime/epocpp-report-{f_arm}.tsv"
+            ] = wholeNode(1, ("runtime",)) + wholeNode(48, ("runtime",))
+            f_expected[
+                f"epocpp/viking2-v2/hdd/runtime/epocpp-report-{f_arm}.tsv"
+            ] = wholeNode(1, ("runtime",))
+        f_cost_ops = ("adios2", "native", "plugin", "posix")
+        f_expected["epocpp/viking2-metadata/hdd/epocpp-cost.tsv"] = wholeNode(
+            1, f_cost_ops
+        ) + wholeNode(48, f_cost_ops)
+        f_expected["epocpp/viking2-v2/hdd/epocpp-cost.tsv"] = wholeNode(1, f_cost_ops)
         self.assertEqual(
             {f_k: sorted(f_v) for f_k, f_v in f_gaps.items()},
             {f_k: sorted(f_v) for f_k, f_v in f_expected.items()},
