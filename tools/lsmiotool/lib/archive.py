@@ -288,33 +288,81 @@ class ArchiveEngine:
     ) -> None:
         """Record in an archive dir which run (and points) it was exported from, so the
         same run is not archived twice. Points of an existing marker for the same run are
-        kept (a backends arm is archived one point at a time)."""
+        kept (a backends arm is archived one point at a time).
+
+        The top level describes the run that wrote last. A folder that holds points of
+        several runs (a later 'variants' run adds the node counts missing from a pair)
+        keeps the other runs in 'other_runs', oldest first; the key is written only when
+        there is one."""
         from lsmiotool.lib.log import Console
 
         f_path = os.path.join(str(f_target), cls.RUN_MARKER_FILE)
         f_all_points = list(f_points)
+        f_others: List[Dict[str, Any]] = []
         try:
             with open(f_path, "r", encoding="utf-8") as f_f:
                 f_old = json.load(f_f)
-            if isinstance(f_old, dict) and f_old.get("run_id") == f_run_id:
-                f_all_points = sorted(set(f_old.get("points") or []) | set(f_points))
+            f_seen: Set[str] = set()
+            for f_entry in cls._markerEntries(f_old):
+                f_old_id = f_entry["run_id"]
+                if f_old_id in f_seen:
+                    continue
+                f_seen.add(f_old_id)
+                if f_old_id == f_run_id:
+                    f_all_points = sorted(
+                        set(f_entry.get("points") or []) | set(f_points)
+                    )
+                else:
+                    f_others.append(f_entry)
         except (OSError, ValueError):
             pass
+        f_doc: Dict[str, Any] = {
+            "run_id": f_run_id,
+            "run_root": os.path.abspath(str(f_run_root)),
+            "points": f_all_points,
+        }
+        if f_others:
+            f_doc["other_runs"] = f_others
         try:
             with open(f_path, "w", encoding="utf-8") as f_f:
-                json.dump(
-                    {
-                        "run_id": f_run_id,
-                        "run_root": os.path.abspath(str(f_run_root)),
-                        "points": f_all_points,
-                    },
-                    f_f,
-                    indent=2,
-                )
+                json.dump(f_doc, f_f, indent=2)
         except OSError as f_err:
             Console.warning(
                 f"Cannot write {cls.RUN_MARKER_FILE} in {f_target}: {f_err}"
             )
+
+    @classmethod
+    def _markerEntries(cls, f_doc: Any) -> List[Dict[str, Any]]:
+        """The well-formed run entries of a run marker document, oldest first: every
+        'other_runs' entry in its stored order, then the top level. Each is a dict with
+        a string 'run_id', 'run_root' and a list of string 'points'. Malformed entries
+        (and a malformed 'other_runs') are ignored."""
+        if not isinstance(f_doc, dict):
+            return []
+        f_raw: List[Any] = []
+        f_others = f_doc.get("other_runs")
+        if isinstance(f_others, list):
+            f_raw.extend(f_others)
+        f_raw.append(f_doc)
+        f_out: List[Dict[str, Any]] = []
+        for f_entry in f_raw:
+            if not isinstance(f_entry, dict) or not isinstance(
+                f_entry.get("run_id"), str
+            ):
+                continue
+            f_points = f_entry.get("points")
+            f_out.append(
+                {
+                    "run_id": f_entry["run_id"],
+                    "run_root": f_entry.get("run_root"),
+                    "points": (
+                        [str(f_p) for f_p in f_points]
+                        if isinstance(f_points, list)
+                        else []
+                    ),
+                }
+            )
+        return f_out
 
     @classmethod
     def readArmMarker(cls, f_run_root: Union[str, Path]) -> Optional[Dict[str, Any]]:
@@ -349,7 +397,7 @@ class ArchiveEngine:
                     f_doc = json.load(f_f)
             except (OSError, ValueError):
                 continue
-            if isinstance(f_doc, dict) and f_doc.get("run_id") == f_run_id:
+            if any(f_e["run_id"] == f_run_id for f_e in cls._markerEntries(f_doc)):
                 return os.path.join(f_dest, f_entry)
         return None
 
@@ -375,8 +423,9 @@ class ArchiveEngine:
                     f_doc = json.load(f_f)
             except (OSError, ValueError):
                 continue
-            if isinstance(f_doc, dict) and f_doc.get("run_id") == f_run_id:
-                f_points.update(str(f_p) for f_p in f_doc.get("points") or [])
+            for f_e in cls._markerEntries(f_doc):
+                if f_e["run_id"] == f_run_id:
+                    f_points.update(f_e["points"])
         return sorted(f_points)
 
     @classmethod
@@ -499,18 +548,40 @@ class ArchiveEngine:
         cls,
         f_dest_dir: Union[str, Path],
         f_arm_id: str,
+        f_nodes: Optional[int] = None,
     ) -> Tuple[str, str]:
-        """Atomically resolves synchronized target paths for paired (:run, :base) archives."""
+        """Atomically resolves synchronized target paths for paired (:run, :base) archives.
+
+        With f_nodes (a positive int), the slot is chosen for that node count: the first
+        of unsuffixed, -1, -2, ... for which neither outputs-<arm>:run[-k]/<f_nodes> nor
+        outputs-<arm>:base[-k]/<f_nodes> exists. Whether the twin folders exist does not
+        matter, so a node count missing from an existing pair is added to it."""
         if not f_dest_dir or not str(f_dest_dir).strip():
             raise ArchiveError(
                 f"dest_dir must be a non-empty path, got: {f_dest_dir!r}"
             )
         if not isinstance(f_arm_id, str) or not f_arm_id.strip():
             raise ArchiveError(f"arm_id must be a non-empty string, got: {f_arm_id!r}")
+        if f_nodes is not None and (
+            isinstance(f_nodes, bool) or not isinstance(f_nodes, int) or f_nodes < 1
+        ):
+            raise ArchiveError(f"nodes must be a positive integer, got: {f_nodes!r}")
 
         dest_root = Path(os.path.abspath(str(f_dest_dir)))
         run_base = dest_root / f"outputs-{f_arm_id}:run"
         base_base = dest_root / f"outputs-{f_arm_id}:base"
+
+        if f_nodes is not None:
+            f_slot = 0
+            while True:
+                f_tail = "" if f_slot == 0 else f"-{f_slot}"
+                f_run = dest_root / f"outputs-{f_arm_id}:run{f_tail}"
+                f_base = dest_root / f"outputs-{f_arm_id}:base{f_tail}"
+                if not (f_run / str(f_nodes)).exists() and not (
+                    f_base / str(f_nodes)
+                ).exists():
+                    return (str(f_run), str(f_base))
+                f_slot += 1
 
         if not run_base.exists() and not base_base.exists():
             return (str(run_base), str(base_base))

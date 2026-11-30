@@ -203,7 +203,12 @@ class VariantCatalogue:
             "wbuf-32m",
             ("--lsmio-no-autotune", "--lsmio-wbuffer", "33554432"),
         ),
+        "wbufnum-1": (
+            "wbufnum-1",
+            ("--lsmio-no-autotune", "--lsmio-wbuffer-num", "1"),
+        ),
         "pool-8": ("pool-8", ("--lsmio-no-autotune", "--lsmio-pool", "8")),
+        "pool-0": ("pool-0", ("--lsmio-no-autotune", "--lsmio-pool", "0")),
         "prealloc-vsort": (
             "prealloc-vsort",
             (
@@ -330,7 +335,9 @@ class VariantCatalogue:
         "prealloc",
         "wbuf-512m",
         "wbuf-32m",
+        "wbufnum-1",
         "pool-8",
+        "pool-0",
         "prealloc-vsort",
         "prealloc-btree",
         "prealloc-wbuf-512m",
@@ -380,12 +387,12 @@ class VariantCatalogue:
 
     @classmethod
     def canonicalVariants(cls) -> Tuple[str, ...]:
-        """Returns tuple of all 26 streamlined matrix variant keys in canonical order ('default' followed by 25 variants)."""
+        """Returns tuple of all 28 streamlined matrix variant keys in canonical order ('default' followed by 27 variants)."""
         return ("default",) + cls._CANONICAL_VARIANTS
 
     @classmethod
     def mostVariants(cls) -> Tuple[str, ...]:
-        """Returns tuple of all 26 streamlined matrix variant keys in canonical order (alias for canonicalVariants)."""
+        """Returns tuple of all 28 streamlined matrix variant keys in canonical order (alias for canonicalVariants)."""
         return cls.canonicalVariants()
 
     @classmethod
@@ -401,7 +408,7 @@ class VariantCatalogue:
         - None, "", "base", "default" -> the default variant (base run), flags
           --lsmio-no-autotune.
         - Strips backend prefix.
-        - Canonical lookup against 25 discrete non-empty keys; retired keys are rejected.
+        - Canonical lookup against 27 discrete non-empty keys; retired keys are rejected.
         - Raises UnknownVariantError on unrecognized keys.
         """
         if f_key is None:

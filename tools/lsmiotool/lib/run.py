@@ -1528,7 +1528,10 @@ class RunPlanner:
             ScalePoint(f_tasks=192, f_ppn=4, f_nodes=48),
             ScalePoint(f_tasks=256, f_ppn=4, f_nodes=64),
         ),
-        "variants": (ScalePoint(f_tasks=8, f_ppn=1, f_nodes=8),),
+        "variants": (
+            ScalePoint(f_tasks=8, f_ppn=1, f_nodes=8),
+            ScalePoint(f_tasks=32, f_ppn=1, f_nodes=32),
+        ),
     }
 
     # EPOCpp runs real simulations, so fewer points (BENCHMARKS.md, 2026-10-18): small
@@ -1705,10 +1708,10 @@ class RunPlanner:
         f_scale_points = cls.scalePoints(f_target, f_scale)
         if f_request.nodes is not None:
             # --nodes picks some of the scale's points, in the scale's order
-            if f_target not in ("epocpp", "lsmio", "ior") or f_scale == "variants":
+            if f_scale != "variants" and f_target not in ("epocpp", "lsmio", "ior"):
                 raise PlanValidationError(
-                    "nodes is supported only for 'lsmio backends', 'ior <scale>' and "
-                    "'epocpp backends'"
+                    "nodes is supported only for 'lsmio backends', 'ior <scale>', "
+                    "'epocpp backends' and '<benchmark> variants'"
                 )
             f_known = {f_sp.nodes for f_sp in f_scale_points}
             f_unknown = [f_n for f_n in f_request.nodes if f_n not in f_known]
@@ -4402,7 +4405,6 @@ class RunOrchestrator:
             else AllocationGroupRunner.POLICY_CONTINUE
         )
         f_archive_ok = True
-        f_pair_dirs: Dict[int, Tuple[str, str]] = {}
         try:
             for f_ctx in f_ctxs:
                 f_ctx["evidence"] = EvidenceStore(f_ctx["store"].layout, f_ctx["plan"])
@@ -4643,7 +4645,6 @@ class RunOrchestrator:
                     f_dest_root,
                     f_reporter,
                     f_points=(f_idx,),
-                    f_pair_dirs=f_pair_dirs,
                 ):
                     f_archive_ok = False
 
@@ -4789,14 +4790,15 @@ class RunOrchestrator:
         f_dest_root: str,
         f_reporter: Optional[Any] = None,
         f_points: Optional[Sequence[int]] = None,
-        f_pair_dirs: Optional[Dict[int, Tuple[str, str]]] = None,
         f_succeeded: Optional[Callable[[Dict[str, Any], int], bool]] = None,
     ) -> bool:
         """Archive completed arms in bmtool's layout (include/archive.in.sh,
         jobs/batch.in.sh). f_points limits it to those point ordinals (default: all);
-        f_pair_dirs caches each paired arm's :run/:base dirs across calls, so later points
-        of the same run land in the same pair; f_succeeded replaces the reconciled point
-        state as the test of an (arm, point). Returns False when an archive step failed."""
+        a paired arm's point goes to the :run/:base slot that has no <nodes> dir for its
+        node count yet (ArchiveEngine.resolvePairTargetDirectories), so the node counts
+        of one run fill an existing pair and only a repeat at a node count already there
+        goes to :run-<n>/:base-<n>; f_succeeded replaces the reconciled point state as
+        the test of an (arm, point). Returns False when an archive step failed."""
         from lsmiotool.lib.archive import ArchiveEngine
         from lsmiotool.lib.arms import isEpocppArmId, isIorArmId
         from lsmiotool.lib.export import (
@@ -4898,8 +4900,6 @@ class RunOrchestrator:
 
         if f_points is None:
             f_points = range(len(f_ctxs[0]["plan"].scale_points))
-        if f_pair_dirs is None:
-            f_pair_dirs = {}
 
         if f_group.kind == "paired":
             f_base = next((f_c for f_c in f_ctxs if f_c["index"] == 0), None)
@@ -4920,23 +4920,27 @@ class RunOrchestrator:
                     )
                     continue
                 try:
-                    if f_ctx["index"] not in f_pair_dirs:
-                        f_pair_dirs[f_ctx["index"]] = (
-                            ArchiveEngine.resolvePairTargetDirectories(
-                                f_dest_root, f_ctx["arm"].arm_id
-                            )
-                        )
-                    f_run_dir, f_base_dir = f_pair_dirs[f_ctx["index"]]
+                    # Each point goes to the first slot without its node count; the
+                    # points that share a slot are archived and reported together
+                    f_slots: Dict[Tuple[str, str], List[int]] = {}
                     for f_i in f_pts:
-                        _export(f_ctx, f_i, f_run_dir)
-                        _export(f_base, f_i, f_base_dir)
-                    _reports(f_run_dir)
-                    _reports(f_base_dir)
-                    _mark(f_ctx, f_run_dir, f_pts)
-                    _mark(f_base, f_base_dir, f_pts)
-                    self._reportProgress(
-                        f_reporter, f"Archived: {f_run_dir} and {f_base_dir}"
-                    )
+                        f_slot = ArchiveEngine.resolvePairTargetDirectories(
+                            f_dest_root,
+                            f_ctx["arm"].arm_id,
+                            f_ctx["plan"].scale_points[f_i].nodes,
+                        )
+                        f_slots.setdefault(f_slot, []).append(f_i)
+                    for (f_run_dir, f_base_dir), f_slot_pts in f_slots.items():
+                        for f_i in f_slot_pts:
+                            _export(f_ctx, f_i, f_run_dir)
+                            _export(f_base, f_i, f_base_dir)
+                        _reports(f_run_dir)
+                        _reports(f_base_dir)
+                        _mark(f_ctx, f_run_dir, f_slot_pts)
+                        _mark(f_base, f_base_dir, f_slot_pts)
+                        self._reportProgress(
+                            f_reporter, f"Archived: {f_run_dir} and {f_base_dir}"
+                        )
                 except Exception as f_err:
                     f_ok = False
                     self._reportProgress(
@@ -5031,7 +5035,8 @@ class RunOrchestrator:
         f_reporter: Optional[Any] = None,
     ) -> Tuple[bool, List[str]]:
         """Archive the finished, not yet archived points of the multi-arm run that the arm
-        at f_run_root belongs to, in the layout 'run' uses (:run/:base pairs, or
+        at f_run_root belongs to, in the layout 'run' uses (:run/:base pairs, where the
+        points not yet archived fill the pair per node count, or
         outputs-<backend>/<nodes>): after --no-archive, a failed archive step, or a run
         whose process ended before its jobs did. A point counts as finished when every
         combination has a successful controller result and successful rank results
@@ -5791,9 +5796,10 @@ class RunOrchestrator:
                 raise PreflightError(f"Plan creation failed: {f_err}") from f_err
 
             # -----------------------------------------------------------------
-            # 2.2. Resume (bmtool batch.in.sh): skip a variant whose :run archive exists
-            # or a backend whose <nodes> archive exists. Standalone runs and the versioned
-            # run without variants have no resume in bmtool: they rerun.
+            # 2.2. Resume (bmtool batch.in.sh): skip a variant's node count whose
+            # outputs-<arm>:run/<nodes> archive exists, or a backend whose <nodes> archive
+            # exists. Standalone runs and the versioned run without variants have no
+            # resume in bmtool: they rerun.
             # -----------------------------------------------------------------
             f_skip: Set[Tuple[int, int]] = set()
             f_n_points = len(f_resources_plan.scale_points)
@@ -5814,7 +5820,11 @@ class RunOrchestrator:
                             )
                         else:
                             f_done = os.path.isdir(
-                                os.path.join(f_dest_root, f"outputs-{f_arm.arm_id}:run")
+                                os.path.join(
+                                    f_dest_root,
+                                    f"outputs-{f_arm.arm_id}:run",
+                                    str(f_sp.nodes),
+                                )
                             )
                         if f_done:
                             f_skip.add((f_arm_idx, f_pt_idx))

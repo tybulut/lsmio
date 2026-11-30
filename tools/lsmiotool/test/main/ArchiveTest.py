@@ -31,6 +31,7 @@
 """Unit tests for ArchiveRequest, ArchiveCliParser, ArchiveEngine, and ArchiveMain."""
 
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -403,6 +404,120 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(ret_code, 1)
 
 
+class ArchiveRunMarkerTest(unittest.TestCase):
+    """Asserts the run marker history (other_runs) of writeRunMarker, findArchivedRun and
+    archivedPoints."""
+
+    def setUp(self) -> None:
+        self.m_dest = tempfile.mkdtemp()
+        self.m_dir = os.path.join(self.m_dest, "outputs-native-x:run")
+        os.makedirs(self.m_dir)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.m_dest, ignore_errors=True)
+
+    def _marker(self) -> Dict[str, object]:
+        with open(os.path.join(self.m_dir, ArchiveEngine.RUN_MARKER_FILE)) as f_f:
+            return json.load(f_f)
+
+    def _write(self, f_doc: object) -> None:
+        with open(os.path.join(self.m_dir, ArchiveEngine.RUN_MARKER_FILE), "w") as f_f:
+            json.dump(f_doc, f_f)
+
+    def testSingleRunHasNoOtherRuns(self) -> None:
+        ArchiveEngine.writeRunMarker(self.m_dir, "A", "/r/A", ["p8"])
+        self.assertNotIn("other_runs", self._marker())
+
+    def testSameRunMergesPoints(self) -> None:
+        ArchiveEngine.writeRunMarker(self.m_dir, "A", "/r/A", ["p8"])
+        ArchiveEngine.writeRunMarker(self.m_dir, "A", "/r/A", ["p32"])
+        f_doc = self._marker()
+        self.assertEqual(f_doc["points"], ["p32", "p8"])
+        self.assertNotIn("other_runs", f_doc)
+
+    def testRunsKeepOldestFirst(self) -> None:
+        for f_id in ("A", "B", "C"):
+            ArchiveEngine.writeRunMarker(self.m_dir, f_id, f"/r/{f_id}", [f"p-{f_id}"])
+        f_doc = self._marker()
+        self.assertEqual(f_doc["run_id"], "C")
+        self.assertEqual(f_doc["points"], ["p-C"])
+        self.assertEqual(
+            [f_e["run_id"] for f_e in f_doc["other_runs"]], ["A", "B"]  # type: ignore[index]
+        )
+        self.assertEqual(f_doc["other_runs"][0]["points"], ["p-A"])  # type: ignore[index]
+        self.assertEqual(f_doc["other_runs"][0]["run_root"], "/r/A")  # type: ignore[index]
+
+    def testRunInOtherRunsMovesToTopWithMergedPoints(self) -> None:
+        for f_id in ("A", "B"):
+            ArchiveEngine.writeRunMarker(self.m_dir, f_id, f"/r/{f_id}", [f"p-{f_id}"])
+        ArchiveEngine.writeRunMarker(self.m_dir, "A", "/r/A", ["q-A"])
+        f_doc = self._marker()
+        self.assertEqual(f_doc["run_id"], "A")
+        self.assertEqual(f_doc["points"], ["p-A", "q-A"])
+        self.assertEqual([f_e["run_id"] for f_e in f_doc["other_runs"]], ["B"])  # type: ignore[index]
+
+    def testMalformedOtherRunsIgnoredAndDropped(self) -> None:
+        self._write(
+            {
+                "run_id": "A",
+                "run_root": "/r/A",
+                "points": ["p"],
+                "other_runs": [{"points": ["x"]}, 7, {"run_id": 3}, "no"],
+            }
+        )
+        self.assertEqual(ArchiveEngine.archivedPoints(self.m_dest, "A"), ["p"])
+        self.assertEqual(ArchiveEngine.archivedPoints(self.m_dest, "3"), [])
+        ArchiveEngine.writeRunMarker(self.m_dir, "B", "/r/B", ["q"])
+        f_doc = self._marker()
+        self.assertEqual([f_e["run_id"] for f_e in f_doc["other_runs"]], ["A"])  # type: ignore[index]
+        self._write({"run_id": "A", "points": ["p"], "other_runs": "oops"})
+        self.assertEqual(ArchiveEngine.archivedPoints(self.m_dest, "A"), ["p"])
+        ArchiveEngine.writeRunMarker(self.m_dir, "B", "/r/B", ["q"])
+        self.assertEqual(
+            [f_e["run_id"] for f_e in self._marker()["other_runs"]], ["A"]  # type: ignore[index]
+        )
+        # A top level without a string run_id and a non-dict marker are dropped
+        self._write({"run_id": 5, "points": ["p"]})
+        ArchiveEngine.writeRunMarker(self.m_dir, "B", "/r/B", ["q"])
+        self.assertNotIn("other_runs", self._marker())
+        self._write([1, 2])
+        self.assertIsNone(ArchiveEngine.findArchivedRun(self.m_dest, "A"))
+        ArchiveEngine.writeRunMarker(self.m_dir, "B", "/r/B", ["q"])
+        self.assertNotIn("other_runs", self._marker())
+        # A points field that is not a list counts as no points
+        self._write({"run_id": "A", "points": "p8"})
+        self.assertEqual(ArchiveEngine.archivedPoints(self.m_dest, "A"), [])
+
+    def testDuplicateEntriesKeepFirst(self) -> None:
+        self._write(
+            {
+                "run_id": "A",
+                "run_root": "/r/A2",
+                "points": ["p2"],
+                "other_runs": [
+                    {"run_id": "A", "run_root": "/r/A1", "points": ["p1"]},
+                    {"run_id": "B", "run_root": "/r/B", "points": ["b"]},
+                ],
+            }
+        )
+        ArchiveEngine.writeRunMarker(self.m_dir, "C", "/r/C", ["c"])
+        f_doc = self._marker()
+        self.assertEqual(
+            [(f_e["run_id"], f_e["points"]) for f_e in f_doc["other_runs"]],  # type: ignore[index]
+            [("A", ["p1"]), ("B", ["b"])],
+        )
+
+    def testFindAndPointsSeeOtherRuns(self) -> None:
+        ArchiveEngine.writeRunMarker(self.m_dir, "A", "/r/A", ["p8"])
+        ArchiveEngine.writeRunMarker(self.m_dir, "B", "/r/B", ["p32"])
+        self.assertEqual(ArchiveEngine.findArchivedRun(self.m_dest, "A"), self.m_dir)
+        self.assertEqual(ArchiveEngine.findArchivedRun(self.m_dest, "B"), self.m_dir)
+        self.assertIsNone(ArchiveEngine.findArchivedRun(self.m_dest, "Z"))
+        self.assertEqual(ArchiveEngine.archivedPoints(self.m_dest, "A"), ["p8"])
+        self.assertEqual(ArchiveEngine.archivedPoints(self.m_dest, "B"), ["p32"])
+        self.assertEqual(ArchiveEngine.archivedPoints(self.m_dest, "Z"), [])
+
+
 class ArchiveDestResolverTest(unittest.TestCase):
     """Asserts resolveArchiveDest: partitioned defaults, absolute and relative --dest."""
 
@@ -679,10 +794,15 @@ class ArchiveCommandTest(unittest.TestCase):
         from lsmiotool.lib import data, output
 
         f_bm = os.path.join(self.m_temp_dir, "bm")
-        shutil.copytree(os.path.join(f_target, "8"), os.path.join(f_bm, "8"))
-        for f_name in os.listdir(os.path.join(f_bm, "8")):
-            if f_name.startswith("agg-"):
-                os.remove(os.path.join(f_bm, "8", f_name))
+        # The variants run has two node counts, both archived and both in the report
+        self.assertTrue(os.path.isdir(os.path.join(f_target, "32")))
+        for f_nodes in ("8", "32"):
+            shutil.copytree(
+                os.path.join(f_target, f_nodes), os.path.join(f_bm, f_nodes)
+            )
+            for f_name in os.listdir(os.path.join(f_bm, f_nodes)):
+                if f_name.startswith("agg-"):
+                    os.remove(os.path.join(f_bm, f_nodes, f_name))
         output.LsmioAggOutput(f_bm, f_scale="variants").generateReports()
         with (
             open(os.path.join(f_bm, data.LSM_REPORT_FILE)) as f_a,

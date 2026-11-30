@@ -418,6 +418,33 @@ class LsmioAggOutputReportTest(unittest.TestCase):
             any("not writing" in str(f_c[0][0]) for f_c in f_warn.call_args_list)
         )
 
+    def _reportRowsPerNode(self, f_root: str) -> dict:
+        f_counts: dict = {}
+        with open(os.path.join(f_root, data.LSM_REPORT_FILE)) as f_f:
+            for f_line in f_f:
+                f_n = f_line.split(",", 1)[0]
+                if f_n.isdigit():
+                    f_counts[f_n] = f_counts.get(f_n, 0) + 1
+        return f_counts
+
+    def testVariantsScaleReportsEveryNodeDirPresent(self) -> None:
+        """Edge 10: the variants scale aggregates the 8 and 32 node dirs (12 rows each), and
+        an 8-only layout warns about no missing 32."""
+        f_both = os.path.join(self.m_temp_dir, "outputs-both")
+        writeBmtoolLayout(f_both, ["8", "32"])
+        output.LsmioAggOutput(f_both, f_scale="variants").generateReports()
+        self.assertEqual(self._reportRowsPerNode(f_both), {"8": 12, "32": 12})
+
+        f_only8 = os.path.join(self.m_temp_dir, "outputs-8")
+        writeBmtoolLayout(f_only8, ["8"])
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            output.LsmioAggOutput(f_only8, f_scale="variants").generateReports()
+        self.assertEqual(self._reportRowsPerNode(f_only8), {"8": 12})
+        self.assertFalse(
+            any("32" in str(f_c[0][0]) for f_c in f_warn.call_args_list),
+            f_warn.call_args_list,
+        )
+
     def testZeroByteReportCountsAsMissing(self) -> None:
         """ensureLsmioReports regenerates over a zero-byte lsm-report.csv."""
         f_root = os.path.join(self.m_temp_dir, "outputs-native")
@@ -974,6 +1001,61 @@ class ParseArchiveModeTest(unittest.TestCase):
         )
         self.assertEqual(
             os.path.getsize(os.path.join(f_zero_arm, data.LSM_REPORT_FILE)), 0
+        )
+
+
+class CompareVariantsRebuildTest(unittest.TestCase):
+    """Edge 13: 'compare variants' rebuilds a missing lsm-report.csv with both node counts."""
+
+    def setUp(self) -> None:
+        self.m_temp_dir = tempfile.mkdtemp(prefix="lsmiotool-cmpvariants-")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.m_temp_dir, ignore_errors=True)
+
+    def testRebuiltReportKeepsBothNodeCountsAndChartsThem(self) -> None:
+        f_archive = os.path.join(self.m_temp_dir, "variants")
+        f_arms = [
+            os.path.join(f_archive, f"outputs-native-autotune:{f_role}")
+            for f_role in ("run", "base")
+        ]
+        for f_arm in f_arms:
+            writeBmtoolLayout(f_arm, ["8", "32"], "native-autotune")
+            self.assertFalse(os.path.exists(os.path.join(f_arm, data.LSM_REPORT_FILE)))
+        f_plots = os.path.join(self.m_temp_dir, "plots")
+        f_cm = CompareMain(
+            f_request=parseCompareArguments(
+                [
+                    "compare",
+                    "variants",
+                    f_archive,
+                    "--metrics",
+                    "write",
+                    "--stripes",
+                    "4",
+                    "--block",
+                    "1M",
+                    "--output-dir",
+                    f_plots,
+                ]
+            )
+        )
+        with (
+            patch("lsmiotool.lib.log.Console.warning"),
+            patch("lsmiotool.lib.log.Console.info"),
+        ):
+            self.assertEqual(f_cm.run(), 0)
+        for f_arm in f_arms:
+            f_nodes = set()
+            with open(os.path.join(f_arm, data.LSM_REPORT_FILE)) as f_f:
+                for f_line in f_f:
+                    f_n = f_line.split(",", 1)[0]
+                    if f_n.isdigit():
+                        f_nodes.add(f_n)
+            self.assertEqual(f_nodes, {"8", "32"})
+        self.assertTrue(
+            any(f_n.endswith(".png") for f_n in os.listdir(f_plots)),
+            os.listdir(f_plots),
         )
 
 
