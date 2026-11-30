@@ -2705,7 +2705,7 @@ class CompareDatasetBuilderTest(unittest.TestCase):
         self.assertEqual(fig.grid[0][0].y_label, "Max MiB/s")
 
     @staticmethod
-    def _writeRow(f_nodes: int, f_value: float) -> Tuple[Any, ...]:
+    def _writeRow(f_nodes: int, f_value: float) -> tuple[Any, ...]:
         return (
             f_nodes,
             4,
