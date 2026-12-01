@@ -41,10 +41,10 @@ sources.yaml (schema 1):
     grid: {nodes: [1, 2, 4], stripes: [4, 16]}         # optional; also per dataset
     datasets:
       - output: hdd/ior/ior-report-base.tsv            # relative to the output dir
-        kind: ior                                      # ior or lsmio
-        source: viking/ior-hdd/small/output-ior-reverse  # relative to the data dir
+        kind: ior                                      # ior, lsmio, epocpp-bw, epocpp-runtime or epocpp-cost
+        source: synthetic/viking/ior-hdd/small/output-ior-reverse  # relative to the data dir
         stitch:                                        # optional
-          - {source: viking/lsmio-hdd/small/output-adios-2,
+          - {source: synthetic/viking/lsmio-hdd/small/output-adios-2,
              nodes: [24], stripes: [4], block_sizes: [1M]}
         missing: placeholder                           # or error; default placeholder
         fill: nan                                      # or zero; default nan
@@ -61,10 +61,11 @@ as nan (a gap in a chart) and a placeholder's other columns as NA. With fill zer
 measurements are zeros and an IOR placeholder copies its other columns from the
 preceding node count's run, or from the one a placeholders rule names.
 
-A row shorter than the header is a run cut short: IOR stopped before its summary, and
-the report holds the last iteration's line instead. cut_short keep pads it with empty
-cells; cut_short rebuild (IOR only) rewrites it from the run's raw output, with Max, Min
-and Mean over the iterations that finished and their number under reps.
+A row shorter than the kind's minimum width (the header width, or 11 columns for legacy
+EPOC++ reports before Effective and StallFactor) is a run cut short: IOR stopped before
+its summary, and the report holds the last iteration's line instead. cut_short keep pads
+it with empty cells; cut_short rebuild (IOR only) rewrites it from the run's raw output,
+with Max, Min and Mean over the iterations that finished and their number under reps.
 """
 
 import csv
@@ -123,31 +124,111 @@ LSMIO_HEADER: List[str] = [
     "Total (Ops)",
     "Iterations",
 ]
+EPOCPP_HEADER: List[str] = [
+    "N",
+    "Stripes",
+    "BlockSize",
+    "Metric",
+    "Best",
+    "Mean",
+    "Worst",
+    "Runs",
+    "PayloadBytes",
+    "DataBytes",
+    "DataCheck",
+    "Effective",
+    "StallFactor",
+]
+EPOCPP_COST_HEADER: List[str] = [
+    "N",
+    "Stripes",
+    "BlockSize",
+    "Backend",
+    "BestRuntime",
+    "BaselineBestRuntime",
+    "IOCost",
+]
 
 # Per kind: the report file name in a source directory, the TSV header, the columns
-# [first, last] that must be numbers and are written with two decimals (an empty cell
-# becomes 0.00), the columns that may also be NA, empty or an integer (IOR's stonewall
-# columns; only decimals are rewritten), the measurement columns that are either all
-# filled or all empty (a run without data), the columns zeroed in a placeholder row, and
-# the column (IOR's aggs(MiB)) written as an integer.
+# [first, last] that must be numbers and are written with fixed decimals (precision "0.01"
+# for MiB/s, "0.000001" for seconds; an empty cell becomes zero), the columns that may also
+# be NA, empty or an integer (IOR's stonewall columns, EPOCpp's Effective/StallFactor; only
+# decimals are rewritten), the columns that must be NA, empty or an integer (EPOCpp's run
+# and byte counts), the measurement columns that are either all filled or all empty (a run
+# without data), the columns zeroed in a placeholder row, the column (IOR's aggs(MiB))
+# written as an integer, the minimum row width before a row counts as cut short (older
+# EPOCpp reports stop at column 11, before Effective/StallFactor), and the operations and y
+# column that 'latex plots' reads.
 KINDS: Dict[str, Dict[str, Any]] = {
     "ior": {
         "report": "ior-report.csv",
         "header": IOR_HEADER,
         "decimals": (4, 12),
+        "precision": "0.01",
         "optional_decimals": (13, 14),
+        "optional_integers": None,
         "measured": (4, 12),
         "zeroed": (4, 12),
         "integer": 27,
+        "min_width": len(IOR_HEADER),
+        "series_ops": ("read", "write"),
+        "series_y": 4,
     },
     "lsmio": {
         "report": "lsm-report.csv",
         "header": LSMIO_HEADER,
         "decimals": (4, 9),
+        "precision": "0.01",
         "optional_decimals": None,
+        "optional_integers": None,
         "measured": (4, 8),
         "zeroed": (4, 9),
         "integer": None,
+        "min_width": len(LSMIO_HEADER),
+        "series_ops": ("read", "write"),
+        "series_y": 4,
+    },
+    "epocpp-bw": {
+        "report": "epocpp-report.csv",
+        "header": EPOCPP_HEADER,
+        "decimals": (4, 6),
+        "precision": "0.01",
+        "optional_decimals": (11, 12),
+        "optional_integers": (7, 9),
+        "measured": (4, 6),
+        "zeroed": (4, 6),
+        "integer": None,
+        "min_width": 11,
+        "series_ops": ("read", "write"),
+        "series_y": 4,
+    },
+    "epocpp-runtime": {
+        "report": "epocpp-report.csv",
+        "header": EPOCPP_HEADER,
+        "decimals": (4, 6),
+        "precision": "0.000001",
+        "optional_decimals": (11, 12),
+        "optional_integers": (7, 9),
+        "measured": (4, 6),
+        "zeroed": (4, 6),
+        "integer": None,
+        "min_width": 11,
+        "series_ops": ("runtime",),
+        "series_y": 4,
+    },
+    "epocpp-cost": {
+        "report": "epocpp-cost.csv",
+        "header": EPOCPP_COST_HEADER,
+        "decimals": (4, 6),
+        "precision": "0.000001",
+        "optional_decimals": None,
+        "optional_integers": None,
+        "measured": (4, 6),
+        "zeroed": (4, 6),
+        "integer": None,
+        "min_width": len(EPOCPP_COST_HEADER),
+        "series_ops": ("adios2", "native", "plugin", "posix"),
+        "series_y": 6,
     },
 }
 
@@ -272,12 +353,14 @@ class SeriesSpec:
         f_stripes: int,
         f_block_size: str,
         f_op: str,
+        f_y_col: int = 4,
     ) -> None:
         self.label: str = f_label
         self.dataset: str = f_dataset
         self.stripes: int = f_stripes
         self.block_size: str = f_block_size
         self.op: str = f_op
+        self.y_col: int = f_y_col
 
 
 class FigureSpec:
@@ -471,7 +554,9 @@ def _parseDataset(f_obj: Any, f_index: int, f_default_grid: Selection) -> Datase
     )
 
 
-def _parseFigure(f_obj: Any, f_index: int, f_outputs: Sequence[str]) -> FigureSpec:
+def _parseFigure(
+    f_obj: Any, f_index: int, f_datasets: Sequence[DatasetSpec]
+) -> FigureSpec:
     f_where = f"figures[{f_index}]"
     if not isinstance(f_obj, dict):
         raise PaperDataError(f"{f_where} must be an object")
@@ -497,6 +582,9 @@ def _parseFigure(f_obj: Any, f_index: int, f_outputs: Sequence[str]) -> FigureSp
     f_series_objs = f_obj.get("series")
     if not isinstance(f_series_objs, list) or not f_series_objs:
         raise PaperDataError(f"{f_where}: series must be a non-empty list")
+    f_kinds_by_out = {
+        os.path.normpath(f_spec.output): f_spec.kind for f_spec in f_datasets
+    }
     f_series: List[SeriesSpec] = []
     for f_pos, f_item in enumerate(f_series_objs):
         f_where_series = f"{f_where}.series[{f_pos}]"
@@ -504,9 +592,8 @@ def _parseFigure(f_obj: Any, f_index: int, f_outputs: Sequence[str]) -> FigureSp
             raise PaperDataError(f"{f_where_series} must be an object")
         _checkFields(f_item, _SERIES_FIELDS, f_where_series)
         f_dataset = _requireString(f_item, "dataset", f_where_series)
-        if os.path.normpath(f_dataset) not in [
-            os.path.normpath(f_out) for f_out in f_outputs
-        ]:
+        f_norm_dataset = os.path.normpath(f_dataset)
+        if f_norm_dataset not in f_kinds_by_out:
             raise PaperDataError(
                 f"{f_where_series}: dataset '{f_dataset}' is not the output of any dataset"
             )
@@ -514,9 +601,16 @@ def _parseFigure(f_obj: Any, f_index: int, f_outputs: Sequence[str]) -> FigureSp
         if isinstance(f_stripes, bool) or not isinstance(f_stripes, int):
             raise PaperDataError(f"{f_where_series}: stripes must be an integer")
         f_op = _requireString(f_item, "op", f_where_series)
-        if f_op not in ("read", "write"):
+        f_kind = f_kinds_by_out[f_norm_dataset]
+        f_allowed_ops = KINDS[f_kind]["series_ops"]
+        if f_op not in f_allowed_ops:
+            f_choices = (
+                repr(f_allowed_ops[0])
+                if len(f_allowed_ops) == 1
+                else f"{', '.join(repr(f_o) for f_o in f_allowed_ops[:-1])} or {f_allowed_ops[-1]!r}"
+            )
             raise PaperDataError(
-                f"{f_where_series}: op '{f_op}' must be 'read' or 'write'"
+                f"{f_where_series}: op '{f_op}' must be {f_choices}"
             )
         f_series.append(
             SeriesSpec(
@@ -525,6 +619,7 @@ def _parseFigure(f_obj: Any, f_index: int, f_outputs: Sequence[str]) -> FigureSp
                 f_stripes,
                 _requireString(f_item, "block_size", f_where_series),
                 f_op,
+                KINDS[f_kind]["series_y"],
             )
         )
     return FigureSpec(f_file, f_title, f_y_label, float(f_divisor), f_series)
@@ -630,7 +725,7 @@ def loadSources(f_path: str) -> PaperSources:
     if not isinstance(f_figure_objs, list):
         raise PaperDataError(f"{f_path}: figures must be a list")
     f_figures = [
-        _parseFigure(f_obj, f_pos, f_outputs)
+        _parseFigure(f_obj, f_pos, f_datasets)
         for f_pos, f_obj in enumerate(f_figure_objs)
     ]
     f_files = [os.path.normpath(f_figure.file).lower() for f_figure in f_figures]
@@ -674,22 +769,28 @@ def readReport(f_path: str) -> Dict[RowKey, List[str]]:
     return f_rows
 
 
-def _twoDecimals(f_cell: str) -> str:
-    """f_cell with two decimals, halves rounded up as a spreadsheet does (not to even).
+def _decimals(f_cell: str, f_precision: str = "0.01") -> str:
+    """f_cell quantized to f_precision, halves rounded up as a spreadsheet does (not to even).
 
     Raises:
         PaperDataError: f_cell is not a finite number.
     """
     if f_cell == "":
-        return "0.00"
+        return str(Decimal("0").quantize(Decimal(f_precision)))
     if f_cell.lower().lstrip("+-") in ("nan", "inf", "infinity"):
         raise PaperDataError(f"{f_cell!r} is not a finite number")
     if not _NUMBER_RE.match(f_cell):
         raise PaperDataError(f"{f_cell!r} is not a number")
     try:
-        return str(Decimal(f_cell).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        return str(Decimal(f_cell).quantize(Decimal(f_precision), rounding=ROUND_HALF_UP))
     except InvalidOperation:
-        raise PaperDataError(f"{f_cell!r} is too large to write with two decimals")
+        f_places = "two" if f_precision == "0.01" else str(len(f_precision) - 2)
+        raise PaperDataError(f"{f_cell!r} is too large to write with {f_places} decimals")
+
+
+def _twoDecimals(f_cell: str) -> str:
+    """f_cell with two decimals, halves rounded up as a spreadsheet does (not to even)."""
+    return _decimals(f_cell, "0.01")
 
 
 def _describe(f_key: RowKey) -> str:
@@ -722,13 +823,20 @@ def _formatCell(f_kind_spec: Dict[str, Any], f_col: int, f_cell: str) -> str:
     """
     f_first, f_last = f_kind_spec["decimals"]
     if f_first <= f_col <= f_last:
-        return _twoDecimals(f_cell)
+        return _decimals(f_cell, f_kind_spec["precision"])
     f_optional = f_kind_spec["optional_decimals"]
     if f_optional is not None and f_optional[0] <= f_col <= f_optional[1]:
         if _FLOAT_RE.match(f_cell):
             return _twoDecimals(f_cell)
         if f_cell not in ("", "NA") and not _INT_RE.match(f_cell):
             raise PaperDataError(f"{f_cell!r} is not NA, an integer or a decimal")
+        return f_cell
+    f_opt_ints = f_kind_spec["optional_integers"]
+    if f_opt_ints is not None and f_opt_ints[0] <= f_col <= f_opt_ints[1]:
+        if _INT_RE.match(f_cell):
+            return str(int(Decimal(f_cell)))
+        if f_cell not in ("", "NA"):
+            raise PaperDataError(f"{f_cell!r} is not NA, empty or an integer")
         return f_cell
     if f_col == f_kind_spec["integer"] and _FLOAT_RE.match(f_cell):
         return str(int(Decimal(f_cell)))
@@ -737,13 +845,13 @@ def _formatCell(f_kind_spec: Dict[str, Any], f_col: int, f_cell: str) -> str:
 
 def formatRow(f_kind: str, f_row: Sequence[str]) -> List[str]:
     """One report row as the paper writes it: node and stripe counts without padding, the
-    measurements with two decimals (an empty one as 0.00), IOR's aggs(MiB) as an integer,
-    the rest as is. A row shorter than the header (a run cut short) is padded with empty
-    cells.
+    measurements at the kind's decimal precision (an empty one as 0.00 or 0.000000),
+    optional decimal/integer columns normalised, IOR's aggs(MiB) as an integer, the rest
+    as is. A row shorter than the header is padded with empty cells.
 
     Raises:
-        PaperDataError: a measurement is not a finite number, or the row is wider than the
-            header.
+        PaperDataError: a measurement or optional cell is invalid, or the row is wider
+            than the header.
     """
     f_kind_spec = KINDS[f_kind]
     f_out = [str(int(f_row[0])), str(int(f_row[1])), f_row[2].strip(), f_row[3].strip()]
@@ -820,12 +928,13 @@ def _placeholderRow(
             )
         f_base = formatRow(f_kind, f_rows[f_source_key])
     else:
-        f_base = [str(f_node), str(f_stripes), f_block_size, f_op] + ["0.00"] * (
+        f_base = [str(f_node), str(f_stripes), f_block_size, f_op] + ["NA"] * (
             f_width - 4
         )
     f_base[0] = str(f_node)
+    f_zero = _decimals("", KINDS[f_kind]["precision"])
     for f_col in range(f_first, f_last + 1):
-        f_base[f_col] = "0.00"
+        f_base[f_col] = f_zero
     return f_base
 
 
@@ -1092,9 +1201,9 @@ def buildDataset(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
                 f"{f_spec.output}: placeholder rule {f_pos} matches no missing run for "
                 f"{f_unused}; remove those values if the runs now exist"
             )
-    f_header_width = len(f_kind_spec["header"])
+    f_min_width = f_kind_spec["min_width"]
     f_padded = sorted(
-        f_key for f_key, f_row in f_rows.items() if len(f_row) < f_header_width
+        f_key for f_key, f_row in f_rows.items() if len(f_row) < f_min_width
     )
     f_rebuilt: List[RebuiltRun] = []
     try:
@@ -1229,24 +1338,27 @@ def generate(
     return f_results
 
 
-def readSeries(f_tsv_path: str, f_series: SeriesSpec) -> Tuple[List[int], List[float]]:
-    """The (node count, max bandwidth) points of one series of a paper TSV, by node count.
+def readSeries(
+    f_tsv_path: str, f_series: SeriesSpec
+) -> Tuple[List[int], List[float]]:
+    """The (node count, metric) points of one series of a paper TSV, by node count.
 
     Raises:
         PaperDataError: the TSV cannot be read or has a malformed row.
     """
+    f_y_col = f_series.y_col
     f_points: List[Tuple[int, float]] = []
     try:
         with open(f_tsv_path, newline="") as f_file:
             for f_row in csv.reader(f_file, delimiter="\t"):
-                if len(f_row) < 5 or not f_row[0].strip().isdigit():
+                if len(f_row) <= f_y_col or not f_row[0].strip().isdigit():
                     continue
                 if (
                     int(f_row[1]) == f_series.stripes
                     and f_row[2] == f_series.block_size
                     and f_row[3] == f_series.op
                 ):
-                    f_points.append((int(f_row[0]), float(f_row[4])))
+                    f_points.append((int(f_row[0]), float(f_row[f_y_col])))
     except OSError as f_err:
         raise PaperDataError(f"cannot read {f_tsv_path}: {f_err}")
     except (ValueError, csv.Error) as f_err:

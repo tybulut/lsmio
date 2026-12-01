@@ -321,6 +321,47 @@ class LatexMainTest(unittest.TestCase):
                 with patch("os.getcwd", return_value=self.m_root):
                     self.assertEqual(LatexMain(f_plots).run(), 0)
 
+    def testPlotsReadsEpocppCostColumn(self) -> None:
+        """An epocpp-cost series plots IOCost (column 6) rather than BestRuntime (column 4)."""
+        os.makedirs(os.path.join(self.m_data, "ep"))
+        with open(os.path.join(self.m_data, "ep", "epocpp-cost.csv"), "w") as f_file:
+            f_file.write(
+                "N,Stripes,BlockSize,Backend,BestRuntime,BaselineBestRuntime,IOCost\n"
+            )
+            f_file.write("2,4,1M,native,2.350000,1.220000,1.130000\n")
+            f_file.write("4,4,1M,native,1.900000,1.050000,0.850000\n")
+        self.writeSources(
+            {
+                "schema": 1,
+                "datasets": [
+                    {"output": "ep/cost.tsv", "kind": "epocpp-cost", "source": "ep"}
+                ],
+                "figures": [
+                    {
+                        "file": "cost.pdf",
+                        "title": "Cost",
+                        "y_label": "IOCost (s)",
+                        "series": [
+                            {
+                                "label": "Native",
+                                "dataset": "ep/cost.tsv",
+                                "stripes": 4,
+                                "block_size": "1M",
+                                "op": "native",
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        self.assertEqual(LatexDataMain(self.dataRequest()).run(), 0)
+        f_pdf_dir = os.path.join(self.m_root, "pdf")
+        with patch.object(plot.MultiPlot, "plot"):
+            with patch.object(plot, "PlotData", wraps=plot.PlotData) as f_data:
+                self.assertEqual(LatexMain(self.plotsRequest(f_pdf_dir)).run(), 0)
+        self.assertEqual(f_data.call_args[0][1], [2, 4])
+        self.assertEqual(f_data.call_args[0][2], [1.13, 0.85])
+
 
 if __name__ == "__main__":
     unittest.main()

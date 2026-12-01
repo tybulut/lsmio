@@ -578,13 +578,13 @@ class LmpSummaryData(DebuggableObject):
 # that output byte for byte.
 # ---------------------------------------------------------------------------
 
-# Node counts lsmio-parse.sh generate_aggregates() visits for each scale
+# Node counts lsmio-parse.sh generate_aggregates() visits for each scale. The
+# variants scale (and its alias baseline) has no entry: lsmiotool runs it at 8 and
+# 32 nodes, so its reports aggregate every node dir present.
 BMTOOL_SCALE_NODES: Final[Dict[str, Tuple[str, ...]]] = {
     "bake": ("1", "2", "4", "8"),
     "small": ("1", "2", "4", "8", "16", "24", "32", "40", "48"),
     "large": ("1", "2", "4", "8", "16", "32", "48", "64"),
-    "variants": ("8",),
-    "baseline": ("8",),
     "local": ("1",),
 }
 BMTOOL_STRIPE_COUNTS: Final[Tuple[str, ...]] = ("4", "16")

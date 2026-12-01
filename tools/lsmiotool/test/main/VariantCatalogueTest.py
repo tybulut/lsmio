@@ -44,7 +44,7 @@ from lsmiotool.lib.variants import (
 class VariantCatalogueTest(unittest.TestCase):
     """Unit test suite verifying declarative variant catalog, mappings, and immutability."""
 
-    EXPECTED_25_VARIANTS = {
+    EXPECTED_27_VARIANTS = {
         "vsort": ("vsort", ("--lsmio-no-autotune", "--lsmio-memtable", "vector-sort")),
         "btree": ("btree", ("--lsmio-no-autotune", "--lsmio-memtable", "btree")),
         "vnosort": (
@@ -75,7 +75,12 @@ class VariantCatalogueTest(unittest.TestCase):
             "wbuf-32m",
             ("--lsmio-no-autotune", "--lsmio-wbuffer", "33554432"),
         ),
+        "wbufnum-1": (
+            "wbufnum-1",
+            ("--lsmio-no-autotune", "--lsmio-wbuffer-num", "1"),
+        ),
         "pool-8": ("pool-8", ("--lsmio-no-autotune", "--lsmio-pool", "8")),
+        "pool-0": ("pool-0", ("--lsmio-no-autotune", "--lsmio-pool", "0")),
         "prealloc-vsort": (
             "prealloc-vsort",
             (
@@ -173,7 +178,7 @@ class VariantCatalogueTest(unittest.TestCase):
         "manoff-pool-8",
     )
 
-    EXPECTED_CANONICAL_25_VARIANTS = (
+    EXPECTED_CANONICAL_27_VARIANTS = (
         "vsort",
         "btree",
         "vnosort",
@@ -185,7 +190,9 @@ class VariantCatalogueTest(unittest.TestCase):
         "prealloc",
         "wbuf-512m",
         "wbuf-32m",
+        "wbufnum-1",
         "pool-8",
+        "pool-0",
         "prealloc-vsort",
         "prealloc-btree",
         "prealloc-wbuf-512m",
@@ -223,19 +230,19 @@ class VariantCatalogueTest(unittest.TestCase):
             self.assertTrue(VariantCatalogue.isValid(key))
 
     def testCanonicalVariants(self) -> None:
-        """Assert canonical matrix contains 'default' followed by 25 streamlined variants."""
+        """Assert canonical matrix contains 'default' followed by 27 streamlined variants."""
         canonical = VariantCatalogue.canonicalVariants()
-        self.assertEqual(len(canonical), 26)
+        self.assertEqual(len(canonical), 28)
         self.assertEqual(canonical[0], "default")
-        self.assertEqual(canonical[1:], self.EXPECTED_CANONICAL_25_VARIANTS)
+        self.assertEqual(canonical[1:], self.EXPECTED_CANONICAL_27_VARIANTS)
 
     def testMostVariants(self) -> None:
-        """Assert 'mostVariants' returns the 26 canonical matrix variants and aliases canonicalVariants."""
+        """Assert 'mostVariants' returns the 28 canonical matrix variants and aliases canonicalVariants."""
         most = VariantCatalogue.mostVariants()
-        self.assertEqual(len(most), 26)
+        self.assertEqual(len(most), 28)
         self.assertEqual(most, VariantCatalogue.canonicalVariants())
         self.assertEqual(most[0], "default")
-        self.assertEqual(most[1:], self.EXPECTED_CANONICAL_25_VARIANTS)
+        self.assertEqual(most[1:], self.EXPECTED_CANONICAL_27_VARIANTS)
         for var in most:
             self.assertTrue(VariantCatalogue.isValid(var))
             rec = VariantCatalogue.resolve(var)
@@ -246,7 +253,7 @@ class VariantCatalogueTest(unittest.TestCase):
         all_vars = VariantCatalogue.allVariants()
         supported = VariantCatalogue.supportedVariants()
         self.assertEqual(len(all_vars), len(supported) + 1)
-        self.assertEqual(len(all_vars), 26)
+        self.assertEqual(len(all_vars), 28)
         self.assertEqual(all_vars, VariantCatalogue.mostVariants())
         self.assertEqual(all_vars[0], "default")
         self.assertEqual(all_vars[1:], supported)
@@ -257,17 +264,17 @@ class VariantCatalogueTest(unittest.TestCase):
         for retired in self.RETIRED_35_VARIANTS:
             self.assertNotIn(retired, all_vars)
 
-    def testAll25NonEmptyVariants(self) -> None:
-        """Assert all 25 non-empty keys match tokens and engine CLI flags and the 35 retired keys are rejected."""
+    def testAll27NonEmptyVariants(self) -> None:
+        """Assert all 27 non-empty keys match tokens and engine CLI flags and the 35 retired keys are rejected."""
         supported = VariantCatalogue.supportedVariants()
         all_keys = VariantCatalogue.getAllVariantKeys()
-        self.assertEqual(len(supported), 25)
-        self.assertEqual(len(self.EXPECTED_25_VARIANTS), 25)
+        self.assertEqual(len(supported), 27)
+        self.assertEqual(len(self.EXPECTED_27_VARIANTS), 27)
         self.assertEqual(supported, all_keys)
-        self.assertEqual(supported, tuple(self.EXPECTED_25_VARIANTS.keys()))
-        self.assertEqual(supported, self.EXPECTED_CANONICAL_25_VARIANTS)
+        self.assertEqual(supported, tuple(self.EXPECTED_27_VARIANTS.keys()))
+        self.assertEqual(supported, self.EXPECTED_CANONICAL_27_VARIANTS)
 
-        for key, (expected_tokens, expected_flags) in self.EXPECTED_25_VARIANTS.items():
+        for key, (expected_tokens, expected_flags) in self.EXPECTED_27_VARIANTS.items():
             rec = VariantCatalogue.resolve(key)
             self.assertEqual(rec.key, key)
             self.assertEqual(rec.tokens, expected_tokens)
@@ -413,6 +420,33 @@ class VariantCatalogueTest(unittest.TestCase):
             self.assertEqual(err.m_supported, VariantCatalogue.supportedVariants())
             self.assertEqual(err.supported, VariantCatalogue.supportedVariants())
             self.assertIn(f"Invalid variant: {invalid_key!r}", str(err))
+
+    def testPoolZeroAndWbufnumOneResolution(self) -> None:
+        """Assert pool-0 and wbufnum-1 resolve bare, with a backend prefix and versioned, and take their infixes."""
+        pool0_flags = ("--lsmio-no-autotune", "--lsmio-pool", "0")
+        wbufnum1_flags = ("--lsmio-no-autotune", "--lsmio-wbuffer-num", "1")
+        self.assertEqual(VariantCatalogue.resolve("pool-0").flags, pool0_flags)
+        self.assertEqual(VariantCatalogue.resolve("wbufnum-1").flags, wbufnum1_flags)
+        self.assertEqual(VariantCatalogue.resolve("native-pool-0").key, "pool-0")
+        self.assertEqual(
+            VariantCatalogue.resolve("native-wbufnum-1").flags, wbufnum1_flags
+        )
+        self.assertEqual(
+            VariantCatalogue.resolve("version-main-abc123-pool-0").flags, pool0_flags
+        )
+        self.assertEqual(
+            VariantCatalogue.resolve("version-main-abc123-wbufnum-1").flags,
+            wbufnum1_flags,
+        )
+        self.assertEqual(
+            VariantCatalogue.getInfix("NATIVE", "wbufnum-1"), "native-wbufnum-1"
+        )
+        self.assertEqual(VariantCatalogue.getInfix("NATIVE", "pool-0"), "native-pool-0")
+        canonical = VariantCatalogue.canonicalVariants()
+        self.assertEqual(
+            canonical[canonical.index("wbuf-32m") + 1], "wbufnum-1"
+        )
+        self.assertEqual(canonical[canonical.index("pool-8") + 1], "pool-0")
 
     def testGetInfixDerivation(self) -> None:
         """Assert INV-ARCH-8: getInfix generates correct backend-variant infixes."""

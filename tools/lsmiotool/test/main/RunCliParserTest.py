@@ -480,21 +480,34 @@ class RunCliParserTest(unittest.TestCase):
         self.assertFalse(f_req.resume)
 
     def testBaselineScaleWithMostKeyword(self) -> None:
-        """Asserts 'most' keyword expands to all 26 canonical matrix variants with auto-archive enabled."""
+        """Asserts 'most' keyword expands to all 28 canonical matrix variants with auto-archive enabled."""
         f_req = parseRunArguments(["lsmio", "baseline", "most"])
-        self.assertEqual(len(f_req.variants), 26)
+        self.assertEqual(len(f_req.variants), 28)
         self.assertIsNone(f_req.variants[0])  # default/base variant
         self.assertEqual(f_req.variants[1], "vsort")
         self.assertEqual(f_req.variants[-1], "autotune")
         self.assertIsNone(f_req.variant)
         self.assertTrue(f_req.effective_archive)
 
+    def testVariantsScaleWithMostAndNewVariants(self) -> None:
+        """Asserts 'run lsmio variants most' expands to 28 entries in canonical order with pool-0 and wbufnum-1, and the two new keys parse alone."""
+        f_req = parseRunArguments(["lsmio", "variants", "most"])
+        self.assertEqual(len(f_req.variants), 28)
+        names = [f_v if f_v is not None else "default" for f_v in f_req.variants]
+        self.assertEqual(tuple(names), VariantCatalogue.canonicalVariants())
+        self.assertEqual(names[names.index("wbuf-32m") + 1], "wbufnum-1")
+        self.assertEqual(names[names.index("pool-8") + 1], "pool-0")
+
+        f_req_new = parseRunArguments(["lsmio", "variants", "pool-0,wbufnum-1"])
+        self.assertEqual(f_req_new.scale, "variants")
+        self.assertEqual(list(f_req_new.variants), ["pool-0", "wbufnum-1"])
+
     def testBaselineScaleWithAllKeyword(self) -> None:
         """Asserts 'all' keyword expands to all registered matrix variants with auto-archive enabled."""
         f_req = parseRunArguments(["lsmio", "baseline", "all"])
         all_vars = VariantCatalogue.allVariants()
         self.assertEqual(len(f_req.variants), len(all_vars))
-        self.assertEqual(len(f_req.variants), 26)
+        self.assertEqual(len(f_req.variants), 28)
         self.assertEqual(all_vars, VariantCatalogue.mostVariants())
         self.assertIsNone(f_req.variants[0])  # default/base variant
         self.assertEqual(f_req.variants[1], "vsort")

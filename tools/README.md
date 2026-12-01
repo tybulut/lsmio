@@ -89,7 +89,7 @@ lsmiotool --ssd run <benchmark> <scale> [<variants>] [--setup <name>] [--archive
 
 `run` is the process that submits each scale point and archives each finished one, so it lives until its last job ends. Started from a terminal, it detaches once its run roots exist (like running it under `nohup` and tailing the output): it goes on in its own session with its output in `<run root>/control/console.log` (the first arm's run root for a multi-arm run), and that log is followed on screen until the run ends. A dropped SSH session therefore does not stop it, and Ctrl-C only stops the following; the screen then shows how to follow (`tail -f <log>`) and how to stop the run (`lsmiotool cancel <run root>`, which cancels its job, as Ctrl-C does with `--foreground`). With `--foreground`, or when its output is not a terminal (a script, a pipe, `nohup`), `run` stays attached. If `run` dies anyway (a crash, `kill -9`), the job it was waiting for still finishes; `lsmiotool archive lsmio <scale> --source <one of its run roots>` then archives the points that finished, and a new `run ... --resume` picks up the variants or backend points that are still missing.
 
-Repeated campaigns land in the same default folders. A second `variants` run is archived next to the first as `outputs-<arm>:run-1`/`:base-1`, and `compare variants` charts every pair in the folder; a second `backends` run replaces each `outputs-<backend>/<nodes>` it reruns. Give each campaign its own folder with `--out-dir` (e.g. `--out-dir lsmio-archive/variants-0.4.0`), or move the previous one aside first.
+Repeated campaigns land in the same default folders. A later `variants` run adds the node counts (8, 32) that the existing `outputs-<arm>:run`/`:base` pair lacks to that pair, and archives a repeat at a node count already there next to it as `outputs-<arm>:run-1`/`:base-1`; `compare variants` charts every pair in the folder, each node count apart. Concurrent `run` processes archiving into the same destination are not supported (for example `--nodes 8` and `--nodes 32` started side by side): they can lose a run-marker entry or race on `lsm-report.csv`; start them one after the other. A second `backends` run replaces each `outputs-<backend>/<nodes>` it reruns. Give each campaign its own folder with `--out-dir` (e.g. `--out-dir lsmio-archive/variants-0.4.0`), or move the previous one aside first.
 ```bash
 # Backend scaling: adios2, native, plugin and rocksdb on 1-48 nodes, one job per node count,
 # then a multi-panel scaling chart (compare-small-lsmio-by-nodes.png: 6 combinations x 2 metrics)
@@ -110,7 +110,7 @@ Repeated campaigns land in the same default folders. A second `variants` run is 
 ./tools/lsmiotool/lsmiotool run epocpp backends small
 ./tools/lsmiotool/lsmiotool compare epocpp ~/scratch/benchmark/lsmio-archive/epocpp/small --by combinations --output-dir ~/png/epocpp/small
 
-# Every variant against the baseline on 8 nodes, in one job, then a multi-panel delta chart
+# Every variant against the baseline on 8 and 32 nodes, one job per node count, then a multi-panel delta chart
 # (compare-variants-variants-by-nodes.png: rows per combination and node count, variants on x)
 ./tools/lsmiotool/lsmiotool run lsmio variants all
 ./tools/lsmiotool/lsmiotool compare variants ~/scratch/benchmark/lsmio-archive/variants --output-dir ~/png/variants
@@ -124,7 +124,7 @@ Repeated campaigns land in the same default folders. A second `variants` run is 
 
 #### Arguments & Options:
 - `<benchmark>` / `<workload>`: Benchmark suite to run. Supported values:
-  - `ior`: IOR parallel I/O benchmark. On `local`, `bake`, `small` and `large` it runs several IOR setups per job (see `<ior setups>`); on `variants` one setup (default `BASE`), not archived.
+  - `ior`: IOR parallel I/O benchmark. On `local`, `bake`, `small` and `large` it runs several IOR setups per job (see `<ior setups>`); on `variants` one setup (default `BASE`) on 8 and 32 nodes, not archived.
   - `lsmio`: LSMIO storage engine benchmark (default setup: `NATIVE`).
   - `lmp`: LAMMPS ReaxFF molecular dynamics benchmark (default setup: `LSMIO`).
   - `epocpp`: the EPOCpp particle-in-cell code's checkpoint I/O on each backend, as `run epocpp backends` (see `<backends> (epocpp)`).
@@ -134,7 +134,7 @@ Repeated campaigns land in the same default folders. A second `variants` run is 
   - `small`: 1, 2, 4, 8, 16, 24, 32, 40, 48 tasks on 1 task/node.
   - `large`: 4, 8, 16, 32, 64, 128, 192, 256 tasks on 4 tasks/node.
     *(Note: `lmp large` is unsupported and is rejected atomically before any mutation.)*
-  - `variants`: Variant matrix evaluation on the fixed 8-node baseline topology (supports multi-variant execution for `lsmio`). The former spelling `baseline` is still accepted as a deprecated alias.
+  - `variants`: Variant matrix evaluation on 8 and 32 nodes, 1 task per node, for every benchmark that runs it (supports multi-variant execution for `lsmio`). The former spelling `baseline` is still accepted as a deprecated alias.
 - `backends`: Positional mode token for `lsmio` selecting Multi-Backend Intra-Allocation Scaling (`INV-BACKEND-1`).
   - Positional syntax: `lsmiotool run lsmio backends <scale> [<backends>] [options]`.
   - Supported `<scale>` values: `local`, `bake`, `small`, `large` (`variants` is rejected).
@@ -142,7 +142,7 @@ Repeated campaigns land in the same default folders. A second `variants` run is 
   - **Single Cluster Allocation**: Submits a single job allocation for each scale point ($K$). Backends execute one after another within that allocation on identical physical nodes, ensuring fair cross-engine comparisons. The same holds for `variants` (baseline and each variant) and `--versioned` (reference baseline and each variant). Each backend or variant keeps its own run root under `<root>/runs/`.
   - **Per-point archiving**: Unless `--no-archive` is given, each backend's `<nodes>` directory is archived to `<dest>/outputs-<arm>/<nodes>` (`adios`, `native`, `plugin`, `rocksdb`, `leveldb` and their `-sync` arms, e.g. `adios-sync`; `adios2` is `adios`) as soon as its scale point finishes, with `agg-*-report.csv` and `lsm-report.csv` regenerated. A rerun replaces the `<nodes>` directories it archives again.
   - **Data cleanup**: Each combination's data directory is emptied before the next combination runs.
-  - **`--nodes <list>`**: runs only these node counts of the scale (comma-separated, each one of the scale's), in the scale's order, each with its own walltime; also for `ior` scaling runs and `epocpp backends`, not for plain scaling, `variants` or `lmp` runs. Their points are archived and resumed like a full run's (without `--resume`, a rerun replaces the `<nodes>` directories it archives again).
+  - **`--nodes <list>`**: runs only these node counts of the scale (comma-separated, each one of the scale's), in the scale's order, each with its own walltime; also for `ior` scaling runs, `epocpp backends` and every `variants` run (8 and 32 nodes), not for plain scaling runs. Their points are archived and resumed like a full run's (without `--resume`, a rerun of a backends-style run replaces the `<nodes>` directories it archives again; an `lsmio variants` point replaces nothing: it is archived as described under `INV-PAIR-2`, and `ior`/`lmp` variants runs are not archived).
   - **Dynamic Walltime Calculation (`INV-BACKEND-2`)**: Automatically scales allocation walltime based on backend count and node count:
     $$\text{wallhour} = \text{clamp}_{[1, 48]}\left(2 + N_{\text{backends}} \times \max\left(1, \left\lfloor \frac{K}{3} \right\rfloor\right)\right)$$
 - `<ior setups>`: Optional comma-separated list of IOR setups for an `ior` scaling run (`local`, `bake`, `small`, `large`), defaulting to `base,collective,hdf5,hdf5-collective`. Tokens: `base` (or `ior`; POSIX), `collective` (`-c -a MPIIO`), `hdf5` (`-a HDF5`), `hdf5-collective` (or `hdf5-c`; `-c -a HDF5`), `fsync` (`-e`), `reverse` (`-C`). The setups run like backends:
@@ -160,8 +160,8 @@ Repeated campaigns land in the same default folders. A second `variants` run is 
   - **Omitted** or **`default`** / **`base`**: Executes the default baseline configuration (empty variant).
   - **Single variant key**: e.g., `btree`, `mmap`, `no-manoff`, `autotune`.
   - **Comma-separated list**: e.g., `btree,no-manoff,autotune`, executed sequentially in specified order.
-  - **Keyword `most`**: Expands to the streamlined canonical sequence of 26 matrix variants (`default` followed by the 25 non-empty core variant keys).
-  - **Keyword `all`**: The same 26 variants as `most`; the two keywords are synonyms.
+  - **Keyword `most`**: Expands to the streamlined canonical sequence of 28 matrix variants (`default` followed by the 27 non-empty core variant keys).
+  - **Keyword `all`**: The same 28 variants as `most`; the two keywords are synonyms.
   *(Note: Non-lsmio benchmarks or non-baseline scales reject variant specifications atomically before execution.)*
 - `--versioned`: Enables versioned baseline comparison for `lsmio variants`. Benchmarks the active working branch against the golden reference binary (`$SB_BIN/bm_native:main`). Supports execution with or without specific variants (e.g. `lsmiotool run lsmio variants legacy --versioned`). Automatically activates paired delta archiving and dynamically scales walltime allocation based on the variant count.
 - `--ssd`: Selects SSD storage class root. Default storage class is HDD.
@@ -173,10 +173,10 @@ Repeated campaigns land in the same default folders. A second `variants` run is 
   - Plain `lsmio`/`lmp` scaling runs (`local`, `bake`, `small`, `large`) reject both options.
   - Specifying both `--archive` and `--no-archive` is rejected as an error.
 - `--resume`: Idempotent pre-run resumption (`INV-MULTI-3`):
-  - Before running, checks the archive destination for each arm: a variant is skipped when its `outputs-<arm>:run` exists, a backend's scale point when its `outputs-<backend>/<nodes>` exists. The baseline only runs while some variant still needs it.
+  - Before running, checks the archive destination for each arm: a variant's node count is skipped when its `outputs-<arm>:run/<nodes>` exists (a bare `:run` folder without that node directory skips nothing), a backend's scale point when its `outputs-<backend>/<nodes>` exists. The baseline only runs while some variant still needs it.
   - A skipped variant is reported as `[RESUME] Skipping variant '<variant>'` (a backend or IOR setup whose every point is archived: `[RESUME] Skipping arm '<arm>'`) before any run root is allocated or job submitted.
   - A `variants` run of the baseline alone and a `--versioned` run without variants are never skipped: they run again.
-  - Without `--resume`, an existing variant pair is kept and the new one is archived with a numerical suffix (`:run-1`/`:base-1`, ..., `-N`; `INV-MULTI-6`); an existing backend `<nodes>` directory is replaced.
+  - Without `--resume`, an existing variant pair is kept: a node count missing from it is added to it, and a repeat at a node count already there is archived with a numerical suffix (`:run-1`/`:base-1`, ..., `-N`; `INV-MULTI-6`); an existing backend `<nodes>` directory is replaced.
 - `--out-dir <dir>` / `--output-dir <dir>` (alias: `--dest <dir>`): Configurable archive destination directory:
   - Specifies the destination root directory where variant outputs are archived. Default: the partitioned path for the run (`<benchmark_root>/lsmio-archive/{backends/<scale>|ior/<scale>|epocpp/<scale>|variants|variants-versioned}`; `ior/<scale>` for `run ior`, `epocpp/<scale>` for `run epocpp backends`, `variants-versioned` for `--versioned` runs). Plain `lsmio`/`lmp` scaling runs (`local`, `bake`, `small`, `large`) are not archived by `run` and reject this option; `ior` scaling runs archive to `ior/<scale>`. An absolute path is used as given; a path starting with `/lsmio-archive` and any relative path resolve against the benchmark root (`lsmiotool.lib.archive.resolveArchiveDest`).
   - **Syntax rule**: Must be specified as two separate tokens (`--out-dir <path>`); equals syntax (`--out-dir=<path>`) is strictly rejected.
@@ -188,10 +188,10 @@ Repeated campaigns land in the same default folders. A second `variants` run is 
 #### Paired Baseline & Variant Execution (`INV-PAIR-1`, `INV-PAIR-2`, `INV-PAIR-3`, `INV-PAIR-7`):
 When one or more non-empty variants are specified:
 - **Single allocation (`INV-PAIR-1`)**: the baseline and every variant run in one job, one after another, on the same compute nodes. This single-allocation binding removes node-topology variance, cross-allocation hardware drift and fluctuating Lustre contention.
-- **Variants walltime**: on the Slurm sites, a `variants` job with one or more non-default variants (or a `--versioned` run) asks for `2 + 2 x R` hours, where `R` is the number of runs in the job: the baseline plus each non-default variant, and a `--versioned` run without variants counts as 2 runs. The result is clamped to 4-48 hours; with `--fast` it is halved and clamped to 2-23 hours. `--time` overrides it. A baseline-only `variants` run uses the generic Slurm rule, `2 + nodes // 3` hours. PBS sites fix the walltime per arm (see Section 2.6).
-- **Symmetrical paired archive naming (`INV-PAIR-2`)**: each variant is archived as twin directories, `outputs-native-<variant>:run` (the variant's output) and `outputs-native-<variant>:base` (the paired baseline output of the same job). On a collision, a synchronized `-N` suffix is given to both twins at once (`:run-1` and `:base-1`).
+- **Variants walltime**: on the Slurm sites, a `variants` job with one or more non-default variants (or a `--versioned` run) asks for `2 + 2 x R` hours, where `R` is the number of runs in the job: the baseline plus each non-default variant, and a `--versioned` run without variants counts as 2 runs. The formula applies to the job of each node count (8 and 32), independent of the node count. The result is clamped to 4-48 hours; with `--fast` it is halved and clamped to 2-23 hours. `--time` overrides it. A baseline-only `variants` run uses the generic Slurm rule, `2 + nodes // 3` hours. PBS sites fix the walltime per arm (see Section 2.6).
+- **Symmetrical paired archive naming (`INV-PAIR-2`)**: each variant is archived as twin directories, `outputs-native-<variant>:run` (the variant's output) and `outputs-native-<variant>:base` (the paired baseline output of the same job). Each node count has its own slot: `outputs-native-<variant>:run/<nodes>` and `:base/<nodes>` hold one run's 8- and 32-node results, and a node count missing from an existing pair is added to it. On a collision (the node count is already in the pair), a synchronized `-N` suffix is given to both twins at once (`:run-1` and `:base-1`), per node count.
 - **Standalone baseline isolation (`INV-PAIR-3`)**: a run without variants, or with `default` / `base`, archives to the unadorned `outputs-native` (or `outputs-native-N` on a collision), without `:run` or `:base`.
-- **Resume (`INV-PAIR-7`)**: `--resume` skips a variant whose `outputs-<arm>:run` archive exists in the destination (see `--resume`).
+- **Resume (`INV-PAIR-7`)**: `--resume` skips a variant's node count whose `outputs-<arm>:run/<nodes>` archive exists in the destination (see `--resume`).
 
 #### Benchmark Setups:
 - **IOR setups**: `BASE` (default), `HDF5`, `HDF5-C`, `COLLECTIVE`, `FSYNC`, `REVERSE`.
@@ -719,7 +719,7 @@ lsmiotool archive <benchmark> <scale> [<variant>] [--dest <path>] [--setup <name
 - `--setup <name>`: LSMIO setup naming the arm (default `$BM_SETUP`, else `NATIVE`; for an lsmiotool run, its own setup). For `ior`: the IOR setup of the run to archive (`BASE`, `COLLECTIVE`, `HDF5`, `HDF5-C`, `FSYNC`, `REVERSE`).
 - `--source <path>`: What to archive: an lsmiotool run root (a directory with `manifest.json`). Without it: the latest standalone lsmiotool run of `lsmio <scale>` (and `<variant>`) under `<benchmark_root>/runs`. When the only matching runs are arms of a multi-arm run, the error names them and asks for `--source <its run root>`.
   - An lsmiotool run root: its succeeded points are copied in the archive layout with reports; the run root stays.
-  - The run root of any arm of a `variants`, `--versioned` or `backends` run: the whole run is archived as `run` would have, each finished point not yet archived (`:run`/`:base` pairs, or `outputs-<backend>/<nodes>`), in the run's own destination unless `--dest` is given; `<variant>` is not used. A point counts as finished when every combination and every rank succeeded (a run with a failed step stays out of the archive), whatever happened to the `run` process. Running it again archives nothing twice, and an existing backend `<nodes>` directory of another run is never replaced (only `run` replaces). A run whose `run` process is still alive (its `control/orchestrator.pid`) is refused: it archives itself.
+  - The run root of any arm of a `variants`, `--versioned` or `backends` run: the whole run is archived as `run` would have, each finished point not yet archived (`:run`/`:base` pairs, filled per node count, or `outputs-<backend>/<nodes>`), in the run's own destination unless `--dest` is given; `<variant>` is not used. A point counts as finished when every combination and every rank succeeded (a run with a failed step stays out of the archive), whatever happened to the `run` process. Running it again archives nothing twice, and an existing backend `<nodes>` directory of another run is never replaced (only `run` replaces). A run whose `run` process is still alive (its `control/orchestrator.pid`) is refused: it archives itself.
   - Any other directory (a copy of rank logs, an old archive, a failed job's outputs) is refused with exit 1 and left untouched.
 
 Under paired execution workflows, the archiving engine automatically coordinates symmetrical twin directory generation (`outputs-*-<variant>:run` and `outputs-*-<variant>:base`) with synchronized collision suffix locking (`INV-PAIR-2`), while standalone baseline runs maintain clean unadorned directory names (`outputs-native`, `INV-PAIR-3`).
@@ -730,8 +730,8 @@ The destinations are resolved by one helper (`lsmiotool.lib.archive.resolveArchi
 - **Backend Scaling Runs** (`run lsmio backends <scale>`): `$BM_PATH/lsmio-archive/backends/<scale>/outputs-<backend>/` (with node subfolders `1/`, `2/`, ..., and master `lsm-report.csv`).
 - **IOR Scaling Runs** (`run ior <scale>`): `$BM_PATH/lsmio-archive/ior/<scale>/outputs-ior[-<setup>]/` (node subfolders and master `ior-report.csv`).
 - **EPOCpp Runs** (`run epocpp backends <scale>`): `$BM_PATH/lsmio-archive/epocpp/<scale>/outputs-epocpp-<arm>/` (node subfolders, each arm's `epocpp-report.csv`, and the scale's `epocpp-cost.csv`).
-- **Variant Matrix Runs** (`run lsmio variants [<variants>]`): `$BM_PATH/lsmio-archive/variants/outputs-native-<variant>:run` and `:base`.
-- **Versioned Runs** (`run lsmio variants [<variants>] --versioned`): `$BM_PATH/lsmio-archive/variants-versioned/outputs-native-version-<branch>-<hash>[-<variant>]:run` and `:base`. Versioned pairs archived to `variants/` earlier (by lsmiotool before this default) are not seen there by `--resume` and still appear in `variants/` charts: move their `outputs-*-version-*` directories to `variants-versioned/`, or pass `--out-dir lsmio-archive/variants`.
+- **Variant Matrix Runs** (`run lsmio variants [<variants>]`): `$BM_PATH/lsmio-archive/variants/outputs-native-<variant>:run/<nodes>` and `:base/<nodes>` (`<nodes>` 8 and 32).
+- **Versioned Runs** (`run lsmio variants [<variants>] --versioned`): `$BM_PATH/lsmio-archive/variants-versioned/outputs-native-version-<branch>-<hash>[-<variant>]:run/<nodes>` and `:base/<nodes>`. Versioned pairs archived to `variants/` earlier (by lsmiotool before this default) are not seen there by `--resume` and still appear in `variants/` charts: move their `outputs-*-version-*` directories to `variants-versioned/`, or pass `--out-dir lsmio-archive/variants`.
 - **Plain Scaling Runs** (`local`, `bake`, `small`, `large`): `$BM_PATH/lsmio-archive/baseline/outputs-<arm>/`.
 - **Explicit `--dest`**: absolute paths are used as given; a path starting with `/lsmio-archive` and any relative path are resolved against `$BM_PATH`.
 
@@ -743,8 +743,8 @@ The destinations are resolved by one helper (`lsmiotool.lib.archive.resolveArchi
 
 The LSMIO toolchain maintains an authoritative catalog of variants configured against the modern engine defaults (`footerIndex=true`, `manualOffset=true`, `enablePread=true`, `memtable=map`).
 
-### 6.1 Streamlined Canonical Matrix (`most` — 26 Variants)
-The canonical sequence evaluated by `most` (`lsmiotool run lsmio variants most`) comprises `default` followed by 25 clean, non-redundant variants:
+### 6.1 Streamlined Canonical Matrix (`most` — 28 Variants)
+The canonical sequence evaluated by `most` (`lsmiotool run lsmio variants most`) comprises `default` followed by 27 clean, non-redundant variants:
 
 | # | Variant Identifier | Correlation Tokens | CLI Engine Flags | Key Feature / Architecture Evaluated |
 |:---|:---|:---|:---|:---|
@@ -760,31 +760,33 @@ The canonical sequence evaluated by `most` (`lsmiotool run lsmio variants most`)
 | 9 | `prealloc` | `prealloc` | `--lsmio-no-autotune --lsmio-prealloc` | Pre-allocates SSTable files via `posix_fallocate()`. |
 | 10 | `wbuf-512m` | `wbuf-512m` | `--lsmio-no-autotune --lsmio-wbuffer 536870912` | Expands write buffer size to 512 MiB. |
 | 11 | `wbuf-32m` | `wbuf-32m` | `--lsmio-no-autotune --lsmio-wbuffer 33554432` | Shrinks write buffer size to 32 MiB. |
-| 12 | `pool-8` | `pool-8` | `--lsmio-no-autotune --lsmio-pool 8` | Expands pre-allocated SSTable file pool size to 8 files. |
-| 13 | `prealloc-vsort` | `prealloc-vsort` | `--lsmio-no-autotune --lsmio-memtable vector-sort --lsmio-prealloc` | Sorted vector memtable with disk pre-allocation. |
-| 14 | `prealloc-btree` | `prealloc-btree` | `--lsmio-no-autotune --lsmio-memtable btree --lsmio-prealloc` | B-tree memtable with disk pre-allocation. |
-| 15 | `prealloc-wbuf-512m` | `prealloc-wbuf-512m` | `--lsmio-no-autotune --lsmio-wbuffer 536870912 --lsmio-prealloc` | 512 MiB write buffer with disk pre-allocation. |
-| 16 | `mmap-vsort` | `mmap-vsort` | `--lsmio-no-autotune --lsmio-memtable vector-sort --lsmio-mmap --lsmio-no-pread` | Sorted vector memtable with zero-copy `mmap` reads. |
-| 17 | `mmap-btree` | `mmap-btree` | `--lsmio-no-autotune --lsmio-memtable btree --lsmio-mmap --lsmio-no-pread` | B-tree memtable with zero-copy `mmap` reads. |
-| 18 | `pool-8-mmap` | `pool-8-mmap` | `--lsmio-no-autotune --lsmio-pool 8 --lsmio-mmap --lsmio-no-pread` | 8-file pool with zero-copy `mmap` reads. |
-| 19 | `flush` | `flush` | `--lsmio-no-autotune --lsmio-always-flush` | Immediate flush mode (disables deferred write batching). |
-| 20 | `batch-2048` | `batch-2048` | `--lsmio-no-autotune --lsmio-batch-size 2048` | Expands deferred write batch threshold to 2048 entries. |
-| 21 | `bfilter` | `bfilter` | `--lsmio-no-autotune --lsmio-bfilter` | Enables Bloom filter generation. |
-| 22 | `wal` | `wal` | `--lsmio-no-autotune --lsmio-wal` | Enables Write-Ahead Logging (WAL). |
-| 23 | `compress` | `compress` | `--lsmio-no-autotune --lsmio-compress` | Enables record compression. |
-| 24 | `sync` | `sync` | `--lsmio-no-autotune --sync` | Enforces synchronous write-through I/O. |
-| 25 | `autotune` | `autotune` | `--lsmio-autotune` | Autotune introspection flag. |
+| 12 | `wbufnum-1` | `wbufnum-1` | `--lsmio-no-autotune --lsmio-wbuffer-num 1` | Limits the native store to 1 write buffer queued for flush (default 4), at the default 128 MiB buffer size. |
+| 13 | `pool-8` | `pool-8` | `--lsmio-no-autotune --lsmio-pool 8` | Expands pre-allocated SSTable file pool size to 8 files. |
+| 14 | `pool-0` | `pool-0` | `--lsmio-no-autotune --lsmio-pool 0` | Disables the pre-allocated SSTable file pool (default 4 files). |
+| 15 | `prealloc-vsort` | `prealloc-vsort` | `--lsmio-no-autotune --lsmio-memtable vector-sort --lsmio-prealloc` | Sorted vector memtable with disk pre-allocation. |
+| 16 | `prealloc-btree` | `prealloc-btree` | `--lsmio-no-autotune --lsmio-memtable btree --lsmio-prealloc` | B-tree memtable with disk pre-allocation. |
+| 17 | `prealloc-wbuf-512m` | `prealloc-wbuf-512m` | `--lsmio-no-autotune --lsmio-wbuffer 536870912 --lsmio-prealloc` | 512 MiB write buffer with disk pre-allocation. |
+| 18 | `mmap-vsort` | `mmap-vsort` | `--lsmio-no-autotune --lsmio-memtable vector-sort --lsmio-mmap --lsmio-no-pread` | Sorted vector memtable with zero-copy `mmap` reads. |
+| 19 | `mmap-btree` | `mmap-btree` | `--lsmio-no-autotune --lsmio-memtable btree --lsmio-mmap --lsmio-no-pread` | B-tree memtable with zero-copy `mmap` reads. |
+| 20 | `pool-8-mmap` | `pool-8-mmap` | `--lsmio-no-autotune --lsmio-pool 8 --lsmio-mmap --lsmio-no-pread` | 8-file pool with zero-copy `mmap` reads. |
+| 21 | `flush` | `flush` | `--lsmio-no-autotune --lsmio-always-flush` | Immediate flush mode (disables deferred write batching). |
+| 22 | `batch-2048` | `batch-2048` | `--lsmio-no-autotune --lsmio-batch-size 2048` | Expands deferred write batch threshold to 2048 entries. |
+| 23 | `bfilter` | `bfilter` | `--lsmio-no-autotune --lsmio-bfilter` | Enables Bloom filter generation. |
+| 24 | `wal` | `wal` | `--lsmio-no-autotune --lsmio-wal` | Enables Write-Ahead Logging (WAL). |
+| 25 | `compress` | `compress` | `--lsmio-no-autotune --lsmio-compress` | Enables record compression. |
+| 26 | `sync` | `sync` | `--lsmio-no-autotune --sync` | Enforces synchronous write-through I/O. |
+| 27 | `autotune` | `autotune` | `--lsmio-autotune` | Autotune introspection flag. |
 
 ### 6.2 `all` and Retired Variants
-`all` expands to the same 26 variants as `most` (`VariantCatalogue.allVariants()`).
+`all` expands to the same 28 variants as `most` (`VariantCatalogue.allVariants()`).
 
 35 older composite keys were retired because each only re-enabled engine defaults (`footer`, `manoff`, `pread`, `map`) on top of another variant, so it ran the same configuration twice: for example `footer`, `map`, `manoff`, `pread` and `footer-map-manoff-pread` were the default; `footer-btree` was `btree`; `footer-pool-8-mmap` was `pool-8-mmap`. They can no longer be run (`run` and `archive` reject them). Archive directories named after them (`outputs-native-footer:run`, …) are still read by `parse` and `compare` (`VariantCatalogue.archivedVariantNames()`).
 
 > [!NOTE]
 > The baseline variant (`base` or `default`) uses standard engine defaults (128MB write buffer, `std::map` memtable, dense footer indexing, manual byte offsets, persistent `pread()`, and auto-tuning non-mutating).
-> Together with `default`, these 25 variants form the canonical sequence of all 26 matrix variants (`VariantCatalogue.mostVariants()` / `VariantCatalogue.canonicalVariants()`), which is expanded automatically via the `most` keyword in `lsmiotool run lsmio variants most`. The `all` keyword is a synonym (`VariantCatalogue.allVariants()`).
+> Together with `default`, these 27 variants form the canonical sequence of all 28 matrix variants (`VariantCatalogue.mostVariants()` / `VariantCatalogue.canonicalVariants()`), which is expanded automatically via the `most` keyword in `lsmiotool run lsmio variants most`. The `all` keyword is a synonym (`VariantCatalogue.allVariants()`).
 >
-> `default` and variants 1 through 24 explicitly pass `--lsmio-no-autotune` to ensure ablation study isolation without automatic parameter interference; `autotune` passes `--lsmio-autotune`.
+> `default` and variants 1 through 26 explicitly pass `--lsmio-no-autotune` to ensure ablation study isolation without automatic parameter interference; `autotune` passes `--lsmio-autotune`.
 >
 > **Buffer Sizing Standard**: In accordance with experimental rigor, read-path variants (`no-pread`, `mmap`, `mmap-vsort`, `mmap-btree`, etc.) standardly use the 128MB write buffer size matching the ADIOS2 baseline. Variants combining 512MB write buffers with read optimizations are intentionally omitted to avoid confounding buffer capacity with read-path efficiency.
 
@@ -804,7 +806,7 @@ lsmiotool latex data <sources.yaml> --data-dir <dir> --output-dir <dir>
 lsmiotool latex plots <sources.yaml> --tsv-dir <dir> [--output-dir <dir>]
 ```
 
-- `--data-dir <dir>`: the directory the `sources.yaml`'s report paths are relative to (for the journal paper, `lsmio-data/synthetic`).
+- `--data-dir <dir>`: the directory the `sources.yaml`'s report paths are relative to (for the journal paper, `lsmio-data`).
 - `--output-dir <dir>`: where `data` writes its TSVs (required), and where `plots` writes its PDFs (default: the current working directory). The previews replace files of the same name: the journal paper's figure `file` names match its pdflatex-compiled `pdfs/`, so preview into another directory.
 - `--tsv-dir <dir>`: the directory holding the TSVs `data` wrote (`plots` only).
 - A bad argument exits with status 2. An unreadable or invalid `sources.yaml`, a missing or malformed report, or a series with no data (no rows, or only `nan` points) exits with status 1, as does an output file that cannot be written or a figure that cannot be drawn. `data` builds every dataset and checks that no output path is a directory before writing, then writes each TSV under a temporary name and renames them into place once all are written. A failure therefore leaves the existing TSVs as they were; only a rename failing midway, which is rare once every temporary file is written, can leave some of them replaced.
@@ -824,13 +826,13 @@ grid:
 datasets:
   - output: hdd/bm/lsm-report-adios.tsv
     kind: lsmio
-    source: viking/lsmio-hdd/small/output-adios
+    source: synthetic/viking/lsmio-hdd/small/output-adios
     stitch:
-      - {source: viking/lsmio-hdd/small/output-adios-2, nodes: [24], stripes: [4], block_sizes: [1M]}
+      - {source: synthetic/viking/lsmio-hdd/small/output-adios-2, nodes: [24], stripes: [4], block_sizes: [1M]}
 
   - output: hdd/ior/ior-report-hdf5.tsv
     kind: ior
-    source: viking/ior-hdd/small/output-ior-hdf5
+    source: synthetic/viking/ior-hdd/small/output-ior-hdf5
     missing: placeholder
     fill: zero
     placeholders:
@@ -838,8 +840,21 @@ datasets:
 
   - output: viking2-baking/hdd/ior/ior-report-collective.tsv
     kind: ior
-    source: viking2.baking/ior-small-hdd/ior-collective
+    source: synthetic/viking2.baking/ior-small-hdd/ior-collective
     cut_short: rebuild
+
+  - output: epocpp/archer2/hdd/bw/epocpp-report-native.tsv
+    kind: epocpp-bw
+    source: apps/epocpp.archer2/epocpp-hdd/small/outputs-epocpp-native-bw
+
+  - output: epocpp/archer2/hdd/epocpp-cost.tsv
+    kind: epocpp-cost
+    source: apps/epocpp.archer2/epocpp-hdd/small
+    grid:
+      nodes: [1, 2, 4, 8, 16, 24, 32, 40, 48]
+      stripes: [4, 16]
+      block_sizes: [1M, 64K, 8M]
+      ops: [adios2, native, plugin, posix]
 
 figures:
   - file: 42-comparison-write-lsmio.pdf
@@ -851,15 +866,15 @@ figures:
 ```
 
 - The file is read with PyYAML's safe loader; `latex` is the only command that needs PyYAML, and its tests skip (saying why) when PyYAML is not installed. Comments, anchors and `<<` merges work. A key given twice in one mapping is an error. YAML reads an unquoted `no`, `yes`, `on` or `off` as a boolean, which the schema check rejects; quote such values. A field the schema does not know (a misspelt `stiches`, say) is an error at every level.
-- **`output`** (relative to `--output-dir`), **`kind`** (`ior` reads `ior-report.csv`, `lsmio` reads `lsm-report.csv`) and **`source`** (a directory relative to `--data-dir`) are required. Absolute paths and `..` are rejected. Two outputs that name one file (`a.tsv` and `./a.tsv`, or `a.tsv` and `A.tsv`: paths are compared ignoring case, as macOS does by default), an output named like another's temporary file (`a.tsv.tmp`), an output that is the directory of another (`hdd` and `hdd/a.tsv`) and an output that names no file (`.`, `sub/`) are rejected.
+- **`output`** (relative to `--output-dir`), **`kind`** (`ior` reads `ior-report.csv`, `lsmio` reads `lsm-report.csv`, `epocpp-bw` and `epocpp-runtime` read `epocpp-report.csv` with two and six decimals respectively, and `epocpp-cost` reads `epocpp-cost.csv` with six decimals) and **`source`** (a directory relative to `--data-dir`) are required. Absolute paths and `..` are rejected. Two outputs that name one file (`a.tsv` and `./a.tsv`, or `a.tsv` and `A.tsv`: paths are compared ignoring case, as macOS does by default), an output named like another's temporary file (`a.tsv.tmp`), an output that is the directory of another (`hdd` and `hdd/a.tsv`) and an output that names no file (`.`, `sub/`) are rejected.
 - **`grid`** (optional, at the top level or per dataset; a dataset's grid replaces the top-level one) lists the rows every TSV must have: each of `nodes` times each (`stripes`, `block_sizes`, `ops`) combination. An omitted list takes its values from the report; without any grid the expected rows are every node count of the report times every combination the report has. A report row outside the grid is an error. Charts that pick rows by position need a full grid: without it, a node count missing from the whole report would just drop its rows and shift every later series.
 - **`stitch`** rules overlay the rows of their selection (`nodes`, `stripes`, `block_sizes`, `ops`; an omitted selector matches all) with the rows of their own source: each selected row of the rule's report replaces the dataset's row for that run, or adds it. A rule that selects no row is an error, and so is a value a rule lists that takes no row (`nodes: [24, 99]` when the rerun has no 99-node run), as are two rules that select the same run and a rule whose source is the dataset's own.
 - **`missing`** says what an expected run that no report has (a placeholder), or a run whose measurements are all empty (a failed run), becomes: `"placeholder"` (default; written as `fill` says, with a warning) or `"error"`.
-- **`fill`** says how such a run is written. `"nan"` (default): its measurements are `nan`, which leaves a gap in a chart (pgfplots needs `unbounded coords=jump`; `plots` breaks the line by itself), and a placeholder's other columns are `NA`. `"zero"`: its measurements are `0.00`, and an IOR placeholder keeps the settings of the preceding node count's run; a `placeholders` rule names another node count to copy from. A failed run keeps its reported settings either way. `placeholders` rules are allowed only on `ior` datasets with `fill: zero`, and a rule that matches no missing run, or lists a value that matches none, is an error (remove it, or the value, once the run exists). The journal paper's HDF5 dataset uses `fill: zero`, because its checked-in TSV holds zeros.
-- A report with no data row, a report that lists one run (node count, stripe count, block size, operation) twice, a row wider than the header, a run with only some of its measurements empty, a measurement that is not a plain finite number (`nan`, `1_000` and numbers too large for two decimals are rejected; `1e3` is written `1000.00`), an IOR stonewall cell that is not `NA`, empty, an integer or a decimal, and a report the csv module cannot parse are errors.
-- **`cut_short`** says what a row shorter than the header becomes. Such a row is a run cut short: IOR stopped (an MPI abort, say) before printing its summary, so `ior-parse.sh` took the last iteration's line instead, and the row holds that one iteration's bandwidth, IOPS, latency and so on under the summary's headers. `"keep"` (default): the row is kept, padded with empty cells and reported as a warning; the journal paper's HDF5 rows at 24 nodes are kept this way. `"rebuild"` (`ior` datasets only): the row is rewritten from the run's raw output: the one file under `<source>/<nodes>/*/` (the stitch source for a stitched run) named `out-<setup>[-c]-<stripes>-<block size>-<date>-...` or, as the first Viking runs are, `out-<date>-<host>-0-<stripes>-<block size>.txt[.2]`, that has iteration lines of the operation (empty files and error lines are skipped); its last such line must be the report row. `Max(MiB)`, `Min(MiB)` and `Mean(MiB)` are the maximum, minimum and mean bandwidth of the iterations the run finished, `reps` is how many finished, and the other columns are `NA` (IOR's `StdDev` cannot be reproduced from its printed values). Checked against every complete Viking and Viking2 run: where IOR prints the bandwidths with decimals, Max and Min equal its summary and Mean is within 0.01. IOR prints bandwidths from about 3600 MiB/s as whole numbers, which leaves the rebuilt values good to 0.5 MiB/s only; such a row gets a second warning. Each rebuilt row is reported as a warning naming the output file and "k of n iterations" (n from the output's `repetitions` line). A short row with every measurement empty is a failed run and is written as `fill` says, not rebuilt. No such file, more than one, a last line that is not the report row, an iteration without a bandwidth, or no `repetitions` line is an error.
-- **`figures`** are only used by `plots`. Each `file` must end in `.pdf` and be unique (ignoring case), and `y_divisor` must be a positive finite number. Every series names the TSV (`dataset`, an `output` of a dataset), stripe count, block size and operation it draws. `y` is the TSV's `Max` column divided by `y_divisor` (1024 turns MiB/s into GiB/s).
+- **`fill`** says how such a run is written. `"nan"` (default): its measurements are `nan`, which leaves a gap in a chart (pgfplots needs `unbounded coords=jump`; `plots` breaks the line by itself), and a placeholder's other columns are `NA`. `"zero"`: its measurements are `0.00` (`0.000000` for six-decimal `epocpp-runtime` and `epocpp-cost`), and an IOR placeholder keeps the settings of the preceding node count's run; a `placeholders` rule names another node count to copy from. A failed run keeps its reported settings either way. `placeholders` rules are allowed only on `ior` datasets with `fill: zero`, and a rule that matches no missing run, or lists a value that matches none, is an error (remove it, or the value, once the run exists). The journal paper's HDF5 dataset uses `fill: zero`, because its checked-in TSV holds zeros.
+- A report with no data row, a report that lists one run (node count, stripe count, block size, operation) twice, a row wider than the header, a run with only some of its measurements empty, a measurement that is not a plain finite number (`nan`, `1_000` and numbers too large for the kind's decimal precision are rejected; `1e3` is written `1000.00`), an optional decimal/integer cell that does not match its allowed format, and a report the csv module cannot parse are errors.
+- **`cut_short`** says what a row shorter than the kind's minimum width (the header width, or 11 columns for `epocpp-bw`/`epocpp-runtime` where older reports omit `Effective` and `StallFactor`) becomes. Such a row is a run cut short: IOR stopped (an MPI abort, say) before printing its summary, so `ior-parse.sh` took the last iteration's line instead, and the row holds that one iteration's bandwidth, IOPS, latency and so on under the summary's headers. `"keep"` (default): the row is kept, padded with empty cells and reported as a warning; the journal paper's HDF5 rows at 24 nodes are kept this way. `"rebuild"` (`ior` datasets only): the row is rewritten from the run's raw output: the one file under `<source>/<nodes>/*/` (the stitch source for a stitched run) named `out-<setup>[-c]-<stripes>-<block size>-<date>-...` or, as the first Viking runs are, `out-<date>-<host>-0-<stripes>-<block size>.txt[.2]`, that has iteration lines of the operation (empty files and error lines are skipped); its last such line must be the report row. `Max(MiB)`, `Min(MiB)` and `Mean(MiB)` are the maximum, minimum and mean bandwidth of the iterations the run finished, `reps` is how many finished, and the other columns are `NA` (IOR's `StdDev` cannot be reproduced from its printed values). Checked against every complete Viking and Viking2 run: where IOR prints the bandwidths with decimals, Max and Min equal its summary and Mean is within 0.01. IOR prints bandwidths from about 3600 MiB/s as whole numbers, which leaves the rebuilt values good to 0.5 MiB/s only; such a row gets a second warning. Each rebuilt row is reported as a warning naming the output file and "k of n iterations" (n from the output's `repetitions` line). A short row with every measurement empty is a failed run and is written as `fill` says, not rebuilt. No such file, more than one, a last line that is not the report row, an iteration without a bandwidth, or no `repetitions` line is an error.
+- **`figures`** are only used by `plots`. Each `file` must end in `.pdf` and be unique (ignoring case), and `y_divisor` must be a positive finite number. Every series names the TSV (`dataset`, an `output` of a dataset), stripe count, block size and operation (`read` or `write` for `ior`, `lsmio` and `epocpp-bw`; `runtime` for `epocpp-runtime`; `adios2`, `native`, `plugin` or `posix` for `epocpp-cost`) it draws. `y` is the TSV's primary metric column (`Max` / `Best` in column 4, or `IOCost` in column 6 for `epocpp-cost`) divided by `y_divisor` (1024 turns MiB/s into GiB/s).
 
 ### 7.3 TSV Format
 
-`data` reproduces the paper's TSVs exactly: a fixed header, rows sorted by stripe count, block size (as text, so `16M` sorts before `1M`), operation and node count, and CRLF line ends. IOR rows have their nine measurement columns (`Max(MiB)` to `Mean(s)`) written with two decimals (halves rounded up); the stonewall columns keep `NA`, empty cells and integers and write decimals with two decimals; `aggs(MiB)` is an integer; the rest is kept as is, and a run cut short is padded to the header's width or rebuilt (`cut_short`). LSMIO rows have their six number columns written with two decimals. A run without data is written as `fill` says (`nan`, or `0.00`). The journal paper's `sources.yaml` and its provenance notes are in `docs/paper-journal/`; a golden test (`PaperDataTest`) checks that it regenerates the paper's checked-in TSVs byte for byte.
+`data` reproduces the paper's TSVs exactly: a fixed header, rows sorted by stripe count, block size (as text, so `16M` sorts before `1M`), operation and node count, and CRLF line ends. IOR rows have their nine measurement columns (`Max(MiB)` to `Mean(s)`) written with two decimals (halves rounded up); the stonewall columns keep `NA`, empty cells and integers and write decimals with two decimals; `aggs(MiB)` is an integer; the rest is kept as is, and a run cut short is padded to the header's width or rebuilt (`cut_short`). LSMIO rows have their six number columns written with two decimals. EPOC++ bandwidth (`epocpp-bw`), runtime (`epocpp-runtime`), and I/O cost (`epocpp-cost`) rows write `Best`/`Mean`/`Worst` (or `BestRuntime`/`BaselineBestRuntime`/`IOCost`) with two, six, and six decimals respectively, normalize integer run/byte counts, and silently pad 11-column legacy reports lacking `Effective` and `StallFactor` to 13 columns. A run without data is written as `fill` says (`nan`, or `0.00` / `0.000000`). The journal paper's `sources.yaml` and its provenance notes are in `docs/paper-journal/`; a golden test (`PaperDataTest`) checks that it regenerates the paper's checked-in TSVs byte for byte.

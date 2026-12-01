@@ -122,6 +122,87 @@ class ArchiveEnginePairTest(unittest.TestCase):
             self.assertEqual(run_1, os.path.join(temp_dir, f"outputs-{arm_id}:run-1"))
             self.assertEqual(base_1, os.path.join(temp_dir, f"outputs-{arm_id}:base-1"))
 
+    def _mk(self, f_root: str, *f_parts: str) -> None:
+        os.makedirs(os.path.join(f_root, *f_parts))
+
+    def testPerNodeSlotOnEmptyDestination(self) -> None:
+        """Edge 1: with f_nodes, an empty destination gives the unsuffixed pair."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for f_nodes in (8, 32):
+                self.assertEqual(
+                    ArchiveEngine.resolvePairTargetDirectories(temp_dir, "native-x", f_nodes),
+                    (
+                        os.path.join(temp_dir, "outputs-native-x:run"),
+                        os.path.join(temp_dir, "outputs-native-x:base"),
+                    ),
+                )
+
+    def testPerNodeSlotAddsMissingNodeCountToExistingPair(self) -> None:
+        """Edge 2 and 3: a node count missing from an existing pair uses that pair;
+        a node count already there moves on to -1."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            self._mk(temp_dir, "outputs-native-x:run", "8")
+            self._mk(temp_dir, "outputs-native-x:base", "8")
+            f_pair = (
+                os.path.join(temp_dir, "outputs-native-x:run"),
+                os.path.join(temp_dir, "outputs-native-x:base"),
+            )
+            self.assertEqual(
+                ArchiveEngine.resolvePairTargetDirectories(temp_dir, "native-x", 32),
+                f_pair,
+            )
+            self.assertEqual(
+                ArchiveEngine.resolvePairTargetDirectories(temp_dir, "native-x", 8),
+                (f_pair[0] + "-1", f_pair[1] + "-1"),
+            )
+            # Without f_nodes the pair is taken: today's behaviour
+            self.assertEqual(
+                ArchiveEngine.resolvePairTargetDirectories(temp_dir, "native-x"),
+                (f_pair[0] + "-1", f_pair[1] + "-1"),
+            )
+
+    def testPerNodeSlotSkipsOccupiedSlots(self) -> None:
+        """Edge 4: with 8 in :run and :run-1, a new 8-node run goes to -2; 32 still fits :run."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for f_tail in ("", "-1"):
+                self._mk(temp_dir, f"outputs-native-x:run{f_tail}", "8")
+                self._mk(temp_dir, f"outputs-native-x:base{f_tail}", "8")
+            self.assertEqual(
+                ArchiveEngine.resolvePairTargetDirectories(temp_dir, "native-x", 8),
+                (
+                    os.path.join(temp_dir, "outputs-native-x:run-2"),
+                    os.path.join(temp_dir, "outputs-native-x:base-2"),
+                ),
+            )
+            self.assertEqual(
+                ArchiveEngine.resolvePairTargetDirectories(temp_dir, "native-x", 32)[0],
+                os.path.join(temp_dir, "outputs-native-x:run"),
+            )
+
+    def testPerNodeSlotHalfPairIsNotFree(self) -> None:
+        """Edge 5: :run/32 without :base/32 (or the reverse) is not free for 32."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            self._mk(temp_dir, "outputs-native-x:run", "32")
+            self.assertEqual(
+                ArchiveEngine.resolvePairTargetDirectories(temp_dir, "native-x", 32)[0],
+                os.path.join(temp_dir, "outputs-native-x:run-1"),
+            )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            self._mk(temp_dir, "outputs-native-x:base", "32")
+            self.assertEqual(
+                ArchiveEngine.resolvePairTargetDirectories(temp_dir, "native-x", 32)[1],
+                os.path.join(temp_dir, "outputs-native-x:base-1"),
+            )
+
+    def testPerNodeSlotRejectsBadNodes(self) -> None:
+        """Edge 6: a non-positive, boolean or non-int node count raises ArchiveError."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for f_bad in (0, -1, True, "8", 8.0):
+                with self.subTest(f_bad=f_bad), self.assertRaises(ArchiveError):
+                    ArchiveEngine.resolvePairTargetDirectories(
+                        temp_dir, "native-x", f_bad  # type: ignore[arg-type]
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

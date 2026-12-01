@@ -53,7 +53,7 @@ common cmds:
   load-modules  load needed HPC modules
   parse <target> [--output-dir <dir>] [--format <csv|json>]
   parse ior <local|bake|small|large> [--output-dir <dir>]
-  run <ior|lsmio|lmp> <local|bake|small|large|variants> [<variants>] [--ssd] [--setup <name>] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--versioned] [--fast] [--foreground]
+  run <ior|lsmio|lmp> <local|bake|small|large|variants> [<variants>] [--ssd] [--setup <name>] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--versioned] [--nodes <list>] [--fast] [--foreground]
   run lsmio backends <local|bake|small|large> [<backends>] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--nodes <list>] [--fast] [--foreground]
   run ior <local|bake|small|large> [<ior setups>] [--ssd] [--setup <IOR setup>] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--nodes <list>] [--fast] [--foreground]
   run epocpp backends <local|bake|small|large> [<backends>] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--repeats <n>] [--nodes <list>] [--fast] [--foreground]
@@ -98,8 +98,9 @@ Options:
                 The run root of any arm of a variants, --versioned or backends run archives that
                 whole run: each finished point (every combination and rank succeeded) not
                 archived yet, as :run/:base pairs or outputs-<backend>/<nodes>, in the run's own
-                destination unless --dest is given (<variant> is not used). An existing
-                <nodes> dir of another run is never replaced. This picks up what 'run' left,
+                destination unless --dest is given (<variant> is not used). A paired point
+                fills its node count into the existing pair; an existing <nodes> dir of
+                another run is never replaced. This picks up what 'run' left,
                 e.g. after --no-archive or when its process ended before its jobs did; a run
                 still running is refused.
 
@@ -115,7 +116,7 @@ Source (default): <benchmark_root> is the site profile's benchmark root. The lat
 """
 
 RUN_HELP_TEXT = """Usage:
-  lsmiotool run <benchmark> <scale> [<variants>] [--ssd] [--setup <name>] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--versioned] [--fast] [--foreground]
+  lsmiotool run <benchmark> <scale> [<variants>] [--ssd] [--setup <name>] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--versioned] [--nodes <list>] [--fast] [--foreground]
   lsmiotool run lsmio backends <scale> [<backends>] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--nodes <list>] [--fast] [--foreground]
   lsmiotool run ior <local|bake|small|large> [<ior setups>] [--ssd] [--setup <IOR setup>] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--nodes <list>] [--fast] [--foreground]
   lsmiotool run epocpp backends <local|bake|small|large> [<backends>] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--repeats <n>] [--nodes <list>] [--fast] [--foreground]
@@ -149,7 +150,7 @@ Arguments:
                 <benchmark_root>/lsmio-archive/epocpp/<scale>/outputs-<arm>/<nodes>.
   <variants>    Optional single variant, comma-separated list of variants
                 (e.g. btree,no-manoff,autotune), or 'most' or 'all'
-                for the baseline and all 25 variants.
+                for the baseline and all 27 variants.
                 Only supported for 'lsmio variants'.
 
 Options:
@@ -162,7 +163,7 @@ Options:
                 --versioned; a 'variants' run of the baseline alone is archived only with
                 --archive.
   --no-archive  Do not archive (not allowed with --versioned).
-  --resume      Skip a variant whose outputs-<arm>:run archive exists, or a backend's (IOR
+  --resume      Skip a variant's node count whose outputs-<arm>:run/<nodes> archive exists, or a backend's (IOR
                 setup's) scale point whose outputs-<backend>/<nodes> archive exists. A
                 baseline-alone or a --versioned run without variants always runs again.
   --out-dir <path>
@@ -184,11 +185,16 @@ Options:
                 the Max() of bandwidth and the Min() of EPOCpp's Runtime over them.
   --nodes <list> Only these node counts of the scale, comma-separated (e.g. 32 or
                 24,32,40), run in the scale's order; each must be one of the scale's
-                ('lsmio backends', 'ior <scale>' and 'epocpp backends'). E.g.
+                ('lsmio backends', 'ior <scale>', 'epocpp backends' and every
+                'variants' run, which has 8 and 32 nodes). E.g.
                 'run epocpp backends small adios2 --nodes 32' runs the baseline and
-                the ADIOS2 arms at 32 nodes alone. Each point keeps its own walltime
-                and is archived like a full run's: without --resume its <nodes>
-                archive is replaced.
+                the ADIOS2 arms at 32 nodes alone, and 'run lsmio variants most
+                --nodes 32' runs the variants at 32 nodes alone. Each point keeps its
+                own walltime and is archived like a full run's: for the backends-style
+                runs, without --resume its <nodes> archive is replaced. An
+                'lsmio variants' point is never replaced: it goes to the existing
+                pair when its node count is missing there, else to the next
+                :run-<n>/:base-<n>; 'ior' and 'lmp' variants runs are not archived.
   --versioned   Execute versioned comparison run against reference baseline.
   --fast        Halve calculated walltime and cap at 23 hours to stay within qos=standard (<= 24h) on ARCHER2.
   --foreground  Stay attached to the terminal. By default a run started from a terminal
@@ -866,12 +872,17 @@ class RunCliParser:
         # arms come from its backend list, not --setup
         if f_repeats is not None and f_benchmark != "epocpp":
             raise RunCliParseError("--repeats is supported only for 'epocpp backends'.")
-        # --nodes picks points of a backends run's scale: lsmio backends, the ior
-        # scaling runs (parsed as backends) and epocpp backends
-        if f_nodes is not None and (f_mode != "backends" or f_scale == "variants"):
+        # --nodes picks points of a backends run's scale (lsmio backends, the ior
+        # scaling runs parsed as backends, epocpp backends) or of the variants scale
+        # (every benchmark)
+        if (
+            f_nodes is not None
+            and f_scale != "variants"
+            and f_mode != "backends"
+        ):
             raise RunCliParseError(
-                "--nodes is supported only for 'lsmio backends', 'ior <scale>' and "
-                "'epocpp backends'."
+                "--nodes is supported only for 'lsmio backends', 'ior <scale>', "
+                "'epocpp backends' and '<benchmark> variants'."
             )
         if f_benchmark == "epocpp" and f_setup_name is not None:
             raise RunCliParseError(

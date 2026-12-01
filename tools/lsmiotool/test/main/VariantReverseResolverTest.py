@@ -191,6 +191,46 @@ class VariantReverseResolverTest(unittest.TestCase):
         )
         self.assertIsNone(VariantReverseResolver.resolve("outputs-native-footer::run"))
 
+    def testPoolZeroAndWbufnumOneArchiveNames(self) -> None:
+        """Validates reverse resolution of the pool-0 and wbufnum-1 archive names (digit tails)."""
+        r1 = VariantReverseResolver.resolve("outputs-native-pool-0")
+        self.assertIsNotNone(r1)
+        self.assertEqual(r1.variant, "pool-0")
+        self.assertIsNone(r1.collision)
+        self.assertIsNone(r1.role)
+        self.assertEqual(r1.display_label, "pool-0")
+
+        r2 = VariantReverseResolver.resolve("outputs-native-wbufnum-1")
+        self.assertIsNotNone(r2)
+        self.assertEqual(r2.variant, "wbufnum-1")
+        self.assertIsNone(r2.collision)
+        self.assertIsNone(r2.role)
+        self.assertEqual(r2.display_label, "wbufnum-1")
+
+        r3 = VariantReverseResolver.resolve("outputs-native-pool-0-1")
+        self.assertIsNotNone(r3)
+        self.assertEqual(r3.variant, "pool-0")
+        self.assertEqual(r3.collision, "1")
+        self.assertEqual(r3.display_label, "pool-0-1")
+
+        r4 = VariantReverseResolver.resolve("outputs-native-wbufnum-1:run-2")
+        self.assertIsNotNone(r4)
+        self.assertEqual(r4.variant, "wbufnum-1")
+        self.assertEqual(r4.role, "run")
+        self.assertEqual(r4.collision, "2")
+
+        r5 = VariantReverseResolver.resolve("outputs-native-pool-0:base-1")
+        self.assertIsNotNone(r5)
+        self.assertEqual(r5.variant, "pool-0")
+        self.assertEqual(r5.role, "base")
+        self.assertEqual(r5.collision, "1")
+
+        r6 = VariantReverseResolver.resolve(
+            "outputs-native-version-main-a1b2c3d-pool-0"
+        )
+        self.assertIsNotNone(r6)
+        self.assertEqual(r6.display_label, "main (a1b2c3d) [pool-0]")
+
     def testVariantResolutionResultNamedTuple(self) -> None:
         """Validates VariantResolutionResult structure, default role, and immutability."""
         res = VariantResolutionResult(

@@ -2704,6 +2704,113 @@ class CompareDatasetBuilderTest(unittest.TestCase):
         self.assertEqual(fig.series[0].label, "archive/variants")
         self.assertEqual(fig.grid[0][0].y_label, "Max MiB/s")
 
+    @staticmethod
+    def _writeRow(f_nodes: int, f_value: float) -> tuple[Any, ...]:
+        return (
+            f_nodes,
+            4,
+            "1M",
+            "write",
+            f_value,
+            f_value - 10.0,
+            f_value - 5.0,
+            1.0,
+            f_value,
+            f_value - 10.0,
+            f_value - 5.0,
+            1.0,
+            0.5,
+        )
+
+    def _splitPairFolder(self) -> str:
+        """The O.1 split: :run/:base hold 8 and 32 nodes (different values), :run-1/:base-1
+        hold a repeat at 8 nodes only."""
+        f_dir = os.path.join(self.m_base_path, "archive", "variants")
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-native-x:run"),
+            [self._writeRow(8, 120.0), self._writeRow(32, 600.0)],
+        )
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-native-x:base"),
+            [self._writeRow(8, 100.0), self._writeRow(32, 400.0)],
+        )
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-native-x:run-1"), [self._writeRow(8, 150.0)]
+        )
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-native-x:base-1"), [self._writeRow(8, 100.0)]
+        )
+        return f_dir
+
+    def testVariantsPairedNodeCountsStayApart(self) -> None:
+        """Edge 11: a pair folder with 8 and 32 nodes charts each node count on its own row,
+        as the % change of that node count's run and base values, never a mean or sum."""
+        f_dir = self._splitPairFolder()
+        ds = CompareDatasetBuilder(
+            self._request("variants", [f_dir], f_by="nodes", f_metrics=("write",))
+        ).build()
+        self.assertEqual(len(ds.pngs), 1)
+        fig = ds.pngs[0].figure
+        self.assertEqual(fig.x_categories, ("x", "x-1"))
+        self.assertEqual(len(fig.grid), 2)
+        self.assertEqual(fig.grid[0][0].title, "Write, 4 stripes / 1M blocks, 8 nodes")
+        self.assertEqual(
+            fig.grid[1][0].title, "Write, 4 stripes / 1M blocks, 32 nodes"
+        )
+        f_row8 = fig.grid[0][0].values[0][1]
+        f_row32 = fig.grid[1][0].values[0][1]
+        self.assertAlmostEqual(f_row8[0], 20.0)  # 120 vs 100 at 8 nodes
+        self.assertAlmostEqual(f_row8[1], 50.0)  # the repeat in :run-1 at 8 nodes
+        self.assertAlmostEqual(f_row32[0], 50.0)  # 600 vs 400 at 32 nodes
+        self.assertIsNone(f_row32[1])  # no 32-node point in the repeat: a gap
+        # Neither row equals a mean or a sum over node counts
+        self.assertNotAlmostEqual(f_row8[0], f_row32[0])
+
+        ds_comb = CompareDatasetBuilder(
+            self._request(
+                "variants", [f_dir], f_by="combinations", f_metrics=("write",)
+            )
+        ).build()
+        f_names = sorted(os.path.basename(f_p.path) for f_p in ds_comb.pngs)
+        self.assertEqual(
+            f_names,
+            [
+                "compare-variants-variants-by-combinations-32.png",
+                "compare-variants-variants-by-combinations-8.png",
+            ],
+        )
+        f_by_node = {
+            os.path.basename(f_p.path).rsplit("-", 1)[1][:-4]: f_p.figure
+            for f_p in ds_comb.pngs
+        }
+        self.assertAlmostEqual(f_by_node["8"].grid[0][0].values[0][1][0], 20.0)
+        self.assertAlmostEqual(f_by_node["32"].grid[0][0].values[0][1][0], 50.0)
+        self.assertIsNone(f_by_node["32"].grid[0][0].values[0][1][1])
+
+        ds_32 = CompareDatasetBuilder(
+            self._request(
+                "variants", [f_dir], f_by="nodes", f_metrics=("write",), f_nodes=(32,)
+            )
+        ).build()
+        f_fig32 = ds_32.pngs[0].figure
+        self.assertEqual(len(f_fig32.grid), 1)
+        self.assertTrue(f_fig32.grid[0][0].title.endswith("32 nodes"))
+
+    def testVariantsUnpairedNodeCountsStayApart(self) -> None:
+        """Edge 12: an unpaired arm with 8 and 32 nodes charts each node count's MiB/s on its own row."""
+        f_dir = os.path.join(self.m_base_path, "archive", "variants")
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-native-x"),
+            [self._writeRow(8, 120.0), self._writeRow(32, 600.0)],
+        )
+        ds = CompareDatasetBuilder(
+            self._request("variants", [f_dir], f_by="nodes", f_metrics=("write",))
+        ).build()
+        fig = ds.pngs[0].figure
+        self.assertEqual(len(fig.grid), 2)
+        self.assertEqual(fig.grid[0][0].values[0][1], (120.0,))
+        self.assertEqual(fig.grid[1][0].values[0][1], (600.0,))
+
     def testVariantsLayoutByCombinations(self) -> None:
         f_dir = os.path.join(self.m_base_path, "archive", "variants-versioned")
         f_run = os.path.join(f_dir, "outputs-native-version-main-437400d:run")

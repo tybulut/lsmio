@@ -590,36 +590,104 @@ class RunPlanTest(unittest.TestCase):
         self.assertIsNone(f_rank_no_local.local_rank)
 
     def testBaselineScalePointTopology(self) -> None:
-        """Tasks 2.4.1 (INV-ARCH-1): Asserts baseline scale matrix has single point ScalePoint(8, 1, 8)."""
+        """Tasks 2.4.1 (INV-ARCH-1): Asserts the variants scale matrix has the points (8, 1, 8) and (32, 1, 32) for every target."""
         self.assertIn("variants", RunPlanner.SCALE_MATRICES)
         self.assertEqual(RunPlanner.SCALE_ALIASES.get("baseline"), "variants")
         f_baseline_points = RunPlanner.SCALE_MATRICES["variants"]
-        self.assertEqual(len(f_baseline_points), 1)
+        self.assertEqual(len(f_baseline_points), 2)
         self.assertEqual(
-            f_baseline_points, (ScalePoint(f_tasks=8, f_ppn=1, f_nodes=8),)
+            f_baseline_points,
+            (
+                ScalePoint(f_tasks=8, f_ppn=1, f_nodes=8),
+                ScalePoint(f_tasks=32, f_ppn=1, f_nodes=32),
+            ),
         )
         self.assertEqual(f_baseline_points[0].tasks, 8)
         self.assertEqual(f_baseline_points[0].ppn, 1)
         self.assertEqual(f_baseline_points[0].nodes, 8)
+        self.assertEqual(f_baseline_points[1].tasks, 32)
+        self.assertEqual(f_baseline_points[1].ppn, 1)
+        self.assertEqual(f_baseline_points[1].nodes, 32)
+        for f_target in ("lsmio", "ior", "lmp"):
+            self.assertEqual(
+                RunPlanner.scalePoints(f_target, "variants"), f_baseline_points
+            )
 
     def testBaselinePlanShapeIsSmall(self) -> None:
         """Tasks 2.4.1 (INV-ARCH-1): Asserts baseline scale resolves to resource shape 'small'."""
         f_req = RunRequest("lsmio", "baseline", False, "NATIVE")
         f_plan = RunPlanner.createPlan(f_req, self.m_viking_profile)
-        self.assertEqual(len(f_plan.scale_points), 1)
+        self.assertEqual(len(f_plan.scale_points), 2)
         self.assertEqual(f_plan.scale_points[0], ScalePoint(8, 1, 8))
-        self.assertEqual(len(f_plan.scheduled_points), 1)
-        # Viking slurm_nodes walltime policy for 8 nodes: 2 + (8 // 3) = 4 hours -> '04:00:00'
+        self.assertEqual(f_plan.scale_points[1], ScalePoint(32, 1, 32))
+        self.assertEqual(len(f_plan.scheduled_points), 2)
+        # Viking slurm_nodes walltime policy: 2 + (8 // 3) = 4 hours and 2 + (32 // 3) = 12 hours
         self.assertEqual(f_plan.scheduled_points[0].walltime, "04:00:00")
+        self.assertEqual(f_plan.scheduled_points[1].walltime, "12:00:00")
         self.assertEqual(f_plan.scheduled_points[0].mem, "16gb")
 
         # Also verify under PBS scheduler profile (Isambard small shape: fixed 06:00:00, ncpus=1, pmem=8G)
         f_plan_isambard = RunPlanner.createPlan(f_req, self.m_isambard_profile)
         self.assertEqual(f_plan_isambard.scheduled_points[0].walltime, "06:00:00")
+        self.assertEqual(f_plan_isambard.scheduled_points[1].walltime, "06:00:00")
         self.assertEqual(f_plan_isambard.scheduled_points[0].select_chunks, 8)
         self.assertEqual(f_plan_isambard.scheduled_points[0].ncpus, 1)
         self.assertEqual(f_plan_isambard.scheduled_points[0].mpiprocs, 1)
         self.assertEqual(f_plan_isambard.scheduled_points[0].pmem, "8G")
+
+    def testVariantsRunsPlanEightAndThirtyTwoNodes(self) -> None:
+        """Asserts every variants run plans the 8 and 32 node points and that --nodes picks some of them."""
+        f_paired = RunPlanner.createPlan(
+            RunRequest("lsmio", "variants", f_variants=("legacy",)),
+            self.m_viking_profile,
+        )
+        self.assertEqual([f_sp.nodes for f_sp in f_paired.scale_points], [8, 32])
+        self.assertEqual(len(f_paired.scheduled_points), 2)
+        # The variants walltime (2 + 2 x 2 runs) does not depend on the node count
+        self.assertEqual(
+            [f_pt.walltime for f_pt in f_paired.scheduled_points],
+            ["06:00:00", "06:00:00"],
+        )
+        f_lmp = RunPlanner.createPlan(
+            RunRequest("lmp", "variants"), self.m_viking_profile
+        )
+        f_ior = RunPlanner.createPlan(
+            RunRequest("ior", "variants"), self.m_viking_profile
+        )
+        for f_plan in (f_lmp, f_ior):
+            self.assertEqual([f_sp.nodes for f_sp in f_plan.scale_points], [8, 32])
+            self.assertEqual(
+                [f_pt.walltime for f_pt in f_plan.scheduled_points],
+                ["04:00:00", "12:00:00"],
+            )
+        self.assertEqual(sorted(f_lmp.lmp_task_tuning), ["32", "8"])
+        for f_target in ("lsmio", "ior", "lmp"):
+            f_request = RunRequest(f_target, "variants", f_nodes=[32])
+            f_plan = RunPlanner.createPlan(f_request, self.m_viking_profile)
+            self.assertEqual(f_plan.request.nodes, (32,))
+            self.assertEqual([f_sp.nodes for f_sp in f_plan.scale_points], [32])
+            self.assertEqual(len(f_plan.scheduled_points), 1)
+            f_doc = ManifestSerializer.deserialize(ManifestSerializer.serialize(f_plan))
+            self.assertEqual(f_doc.request.nodes, (32,))
+            self.assertEqual(f_doc.request, f_plan.request)
+        f_both = RunPlanner.createPlan(
+            RunRequest("lsmio", "variants", f_variants=("legacy",), f_nodes=[32, 8]),
+            self.m_viking_profile,
+        )
+        self.assertEqual(f_both.request.nodes, (8, 32))
+        self.assertEqual([f_sp.nodes for f_sp in f_both.scale_points], [8, 32])
+        f_doc_both = ManifestSerializer.deserialize(ManifestSerializer.serialize(f_both))
+        self.assertEqual(f_doc_both.request.nodes, (8, 32))
+
+    def testVariantsNodesOutsideScaleRefused(self) -> None:
+        """Asserts --nodes 16 on a variants run names the node count and the scale's [8, 32]."""
+        with self.assertRaisesRegex(
+            PlanValidationError, r"nodes \[16\] are not in the 'variants' scale.*\[8, 32\]"
+        ):
+            RunPlanner.createPlan(
+                RunRequest("lsmio", "variants", f_variants=("legacy",), f_nodes=[16]),
+                self.m_viking_profile,
+            )
 
     def testManifestRoundtripWithVariant(self) -> None:
         """Tasks 2.4.2 (INV-ARCH-9): Asserts manifest serialization and deserialization preserves variant."""

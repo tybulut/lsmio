@@ -136,9 +136,22 @@ class EpocppCliTest(unittest.TestCase):
             ["run", "lsmio", "backends", "small", "adios2", "--nodes", "8,2"],
             ["run", "ior", "small", "--nodes", "8,2"],
             ["run", "ior", "small", "base,hdf5", "--nodes", "2"],
+            # Every variants run takes it
+            ["run", "lsmio", "variants", "legacy", "--nodes", "8"],
+            ["run", "lsmio", "variants", "legacy", "--versioned", "--nodes", "32"],
+            ["run", "lsmio", "variants", "--nodes", "8,32"],
+            ["run", "ior", "variants", "--nodes", "32"],
+            ["run", "lmp", "variants", "--nodes", "32"],
         ):
             with self.subTest(f_argv=f_argv):
                 self.assertIsNotNone(parseRunArguments(f_argv, f_environ={}).nodes)
+        self.assertEqual(
+            parseRunArguments(
+                ["run", "lsmio", "variants", "legacy", "--nodes", "32,8"],
+                f_environ={},
+            ).nodes,
+            (32, 8),
+        )
         self.assertIsNone(
             parseRunArguments(
                 ["run", "epocpp", "backends", "small"], f_environ={}
@@ -157,13 +170,16 @@ class EpocppCliTest(unittest.TestCase):
             ["run", "epocpp", "backends", "small", "--nodes", "9" * 5000],
             ["run", "epocpp", "backends", "small", "--nodes=8"],
             ["run", "epocpp", "backends", "small", "--nodes", "8", "--nodes", "16"],
-            # Only backends runs take it: not plain scaling, variants or lmp runs
+            # Plain scaling runs refuse it
             ["run", "lsmio", "small", "--nodes", "8"],
-            ["run", "lsmio", "variants", "legacy", "--nodes", "8"],
             ["run", "lmp", "small", "--nodes", "8"],
         ):
             with self.subTest(f_argv=f_argv), self.assertRaises(RunCliParseError):
                 parseRunArguments(f_argv, f_environ={})
+        with self.assertRaisesRegex(
+            RunCliParseError, "only for 'lsmio backends'.*'<benchmark> variants'"
+        ):
+            parseRunArguments(["run", "lmp", "small", "--nodes", "8"], f_environ={})
 
     def testRefusals(self) -> None:
         with self.assertRaisesRegex(RunCliParseError, "'run epocpp backends'"):
@@ -401,7 +417,7 @@ class EpocppPlanTest(unittest.TestCase):
         for f_bad in ([], [0], [True], [8, 8], "8", [8.0]):
             with self.subTest(f_bad=f_bad), self.assertRaises(PlanValidationError):
                 RunRequest("epocpp", "small", f_nodes=f_bad)
-        # lsmio and ior runs take it too, not lmp or variants runs
+        # lsmio and ior runs take it too; lmp takes it only on the variants scale
         for f_request in (
             RunRequest("lsmio", "small", f_mode="backends", f_nodes=[8, 2]),
             RunRequest("ior", "small", f_mode="backends", f_nodes=[8, 2]),
@@ -409,17 +425,22 @@ class EpocppPlanTest(unittest.TestCase):
             self.assertEqual(
                 _nodes(RunPlanner.createPlan(f_request, self.m_viking2)), [2, 8]
             )
-        for f_request in (
-            RunRequest("lmp", "small", f_nodes=[8]),
-            RunRequest("lsmio", "variants", f_variants=["legacy"], f_nodes=[1]),
+        with self.assertRaisesRegex(PlanValidationError, "only for 'lsmio backends'"):
+            RunPlanner.createPlan(
+                RunRequest("lmp", "small", f_nodes=[8]), self.m_viking2
+            )
+        with self.assertRaisesRegex(
+            PlanValidationError, r"\[1\] are not in the 'variants' scale"
         ):
-            with (
-                self.subTest(f_request=f_request),
-                self.assertRaisesRegex(
-                    PlanValidationError, "only for 'lsmio backends'"
-                ),
-            ):
-                RunPlanner.createPlan(f_request, self.m_viking2)
+            RunPlanner.createPlan(
+                RunRequest("lsmio", "variants", f_variants=["legacy"], f_nodes=[1]),
+                self.m_viking2,
+            )
+        for f_target in ("lmp", "ior"):
+            f_plan = RunPlanner.createPlan(
+                RunRequest(f_target, "variants", f_nodes=[8]), self.m_viking2
+            )
+            self.assertEqual(_nodes(f_plan), [8])
 
     def testEveryArmSetupPlans(self) -> None:
         for _, f_setup, _ in _ALL_ARMS:
