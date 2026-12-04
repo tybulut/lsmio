@@ -35,7 +35,7 @@ An arm's archive,
 holds one EPOCpp output per run (a combination runs --repeats times). Its report,
 outputs-<arm>/epocpp-report.csv, has a row per node count, combination and metric:
 
-    N,Stripes,BlockSize,Metric,Best,Mean,Worst,Runs,PayloadBytes,DataBytes,DataCheck,Effective,StallFactor
+    N,Stripes,BlockSize,Metric,Best,Mean,Worst,Runs,PayloadBytes,DataBytes,DataCheck,Effective,StallFactor,EffectiveMean,EffectiveWorst
 
 - A wall-time arm (epocpp-baseline, epocpp-<backend>) has a 'runtime' row: Best is the
   Min() of EPOCpp's Runtime over the runs (seconds), Mean their mean, Worst their Max().
@@ -45,10 +45,12 @@ outputs-<arm>/epocpp-report.csv, has a row per node count, combination and metri
   fastest single dump; Effective is the Max() over the runs of a run's whole rate (its
   dumps' MiB over their total time, from the per-dump iwrite/iread rows), the rate a
   run's wall time reflects (exactly, for an epocpp whose Runtime covers every dump:
-  from 2026-10-20), and StallFactor is Best / Effective: near 1 when the dumps take
-  alike, large when some dumps stall. Best and Effective may come from different
-  runs. Both are empty for a wall-time arm, and for a run whose per-dump rows do not
-  match its summary's iteration count (one output block per run, as the deck has).
+  from 2026-10-20), EffectiveMean is the arithmetic mean over the runs of those
+  whole-run rates, EffectiveWorst is their Min(), and StallFactor is Best / Effective:
+  near 1 when the dumps take alike, large when some dumps stall. Best and Effective may
+  come from different runs. All four columns are empty for a wall-time arm, and for a
+  run whose per-dump rows do not match its summary's iteration count (one output block
+  per run, as the deck has).
 - PayloadBytes is what the runs must have written (a bandwidth arm's write summary; for
   a wall-time arm a lower bound from the archived deck: every particle's positions,
   momenta and id in every dump), DataBytes the fewest bytes a run left on disk (the
@@ -85,9 +87,12 @@ REPORT_HEADER = (
     "DataCheck",
     "Effective",
     "StallFactor",
+    "EffectiveMean",
+    "EffectiveWorst",
 )
-# The header before Effective and StallFactor, still read (a report made then)
-_LEGACY_REPORT_HEADER = REPORT_HEADER[:-2]
+# Headers written before Effective/StallFactor (11 cols) or EffectiveMean/EffectiveWorst (13 cols)
+_LEGACY_REPORT_HEADER = REPORT_HEADER[:-4]
+_LEGACY_REPORT_HEADERS = (REPORT_HEADER[:-4], REPORT_HEADER[:-2])
 COST_HEADER = (
     "N",
     "Stripes",
@@ -326,6 +331,10 @@ def armReportRows(f_arm_dir: str) -> List[List[str]]:
                     if f_e is not None
                 ]
                 f_eff = max(f_rates) if f_rates else None
+                f_eff_mean = (
+                    math.fsum(f_rates) / len(f_rates) if f_rates else None
+                )
+                f_eff_worst = min(f_rates) if f_rates else None
                 f_rows.append(
                     f_common
                     + [
@@ -341,6 +350,8 @@ def armReportRows(f_arm_dir: str) -> List[List[str]]:
                         else "",
                         "" if f_eff is None else _number(f_eff, 2),
                         "" if not f_eff else _number(f_best / f_eff, 2),
+                        "" if f_eff_mean is None else _number(f_eff_mean, 2),
+                        "" if f_eff_worst is None else _number(f_eff_worst, 2),
                     ]
                 )
         else:
@@ -359,6 +370,8 @@ def armReportRows(f_arm_dir: str) -> List[List[str]]:
                     "" if f_payload is None else str(f_payload),
                     "" if f_data is None else str(f_data),
                     _dataCheck(f_payload, f_data, f_baseline, f_counted),
+                    "",
+                    "",
                     "",
                     "",
                 ]
@@ -393,7 +406,7 @@ def readReport(f_path: str) -> List[Dict[str, str]]:
         f_reader = csv.DictReader(f_f)
         if tuple(f_reader.fieldnames or ()) not in (
             REPORT_HEADER,
-            _LEGACY_REPORT_HEADER,
+            *_LEGACY_REPORT_HEADERS,
             COST_HEADER,
         ):
             raise ValueError(f"{f_path} is not an epocpp report")
@@ -478,9 +491,10 @@ def writeCostReport(f_scale_dir: str) -> Optional[str]:
 def timeSeries(
     f_arm_dir: str, f_metric: str, f_stripes: int, f_bs: str
 ) -> Tuple[List[int], List[float]]:
-    """(node counts, values) of an arm's metric: the Best of 'write'/'read'
-    (bandwidth arms), 'runtime' (wall-time arms) or 'cost' (wall-time backend arms, from
-    the scale's epocpp-cost.csv); empty when the arm has no such metric."""
+    """(node counts, values) of an arm's metric: Effective (or Best when a legacy log has no
+    per-dump rows) of 'write'/'read' (bandwidth arms), Best of 'runtime' (wall-time arms), or
+    'cost' (wall-time backend arms, from the scale's epocpp-cost.csv); empty when the arm has
+    no such metric."""
     f_points: Dict[int, float] = {}
     if f_metric == "cost":
         f_arm = os.path.basename(os.path.normpath(f_arm_dir))[len("outputs-epocpp-") :]
@@ -504,6 +518,12 @@ def timeSeries(
                     and int(f_r["Stripes"]) == f_stripes
                     and f_r["BlockSize"] == f_bs
                 ):
-                    f_points[int(f_r["N"])] = float(f_r["Best"])
+                    f_eff = (f_r.get("Effective") or "").strip()
+                    f_val = (
+                        f_eff
+                        if f_metric in ("write", "read") and f_eff
+                        else f_r["Best"]
+                    )
+                    f_points[int(f_r["N"])] = float(f_val)
     f_nodes = sorted(f_points)
     return f_nodes, [f_points[f_n] for f_n in f_nodes]

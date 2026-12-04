@@ -138,6 +138,8 @@ EPOCPP_HEADER: List[str] = [
     "DataCheck",
     "Effective",
     "StallFactor",
+    "EffectiveMean",
+    "EffectiveWorst",
 ]
 EPOCPP_COST_HEADER: List[str] = [
     "N",
@@ -168,6 +170,7 @@ KINDS: Dict[str, Dict[str, Any]] = {
         "optional_decimals": (13, 14),
         "optional_integers": None,
         "measured": (4, 12),
+        "nan_extra": None,
         "zeroed": (4, 12),
         "integer": 27,
         "min_width": len(IOR_HEADER),
@@ -182,6 +185,7 @@ KINDS: Dict[str, Dict[str, Any]] = {
         "optional_decimals": None,
         "optional_integers": None,
         "measured": (4, 8),
+        "nan_extra": None,
         "zeroed": (4, 9),
         "integer": None,
         "min_width": len(LSMIO_HEADER),
@@ -193,23 +197,25 @@ KINDS: Dict[str, Dict[str, Any]] = {
         "header": EPOCPP_HEADER,
         "decimals": (4, 6),
         "precision": "0.01",
-        "optional_decimals": (11, 12),
+        "optional_decimals": (11, 14),
         "optional_integers": (7, 9),
         "measured": (4, 6),
+        "nan_extra": (11, 14),
         "zeroed": (4, 6),
         "integer": None,
         "min_width": 11,
         "series_ops": ("read", "write"),
-        "series_y": 4,
+        "series_y": 11,
     },
     "epocpp-runtime": {
         "report": "epocpp-report.csv",
         "header": EPOCPP_HEADER,
         "decimals": (4, 6),
         "precision": "0.000001",
-        "optional_decimals": (11, 12),
+        "optional_decimals": (11, 14),
         "optional_integers": (7, 9),
         "measured": (4, 6),
+        "nan_extra": None,
         "zeroed": (4, 6),
         "integer": None,
         "min_width": 11,
@@ -224,6 +230,7 @@ KINDS: Dict[str, Dict[str, Any]] = {
         "optional_decimals": None,
         "optional_integers": None,
         "measured": (4, 6),
+        "nan_extra": None,
         "zeroed": (4, 6),
         "integer": None,
         "min_width": len(EPOCPP_COST_HEADER),
@@ -899,11 +906,15 @@ def _placeholderRow(
     if f_fill == FILL_NAN:
         # only the measurements are nan; settings such as LSMIO's Iterations are NA
         f_m_first, f_m_last = KINDS[f_kind]["measured"]
+        f_nan_extra = KINDS[f_kind]["nan_extra"]
         f_base = [str(f_node), str(f_stripes), f_block_size, f_op] + ["NA"] * (
             f_width - 4
         )
         for f_col in range(f_m_first, f_m_last + 1):
             f_base[f_col] = "nan"
+        if f_nan_extra is not None:
+            for f_col in range(f_nan_extra[0], f_nan_extra[1] + 1):
+                f_base[f_col] = "nan"
         return f_base
     if f_kind == "ior":
         f_from: Optional[int] = None
@@ -1085,6 +1096,38 @@ class DatasetResult:
         self.rebuilt: List[RebuiltRun] = f_rebuilt if f_rebuilt is not None else []
 
 
+def _backfillEpocppEffective(
+    f_rows: Dict[RowKey, List[str]],
+    f_origin: Dict[RowKey, str],
+    f_data_dir: str,
+) -> None:
+    """Complete 11- or 13-column epocpp-bw rows from raw run logs when present."""
+    from lsmiotool.lib import epocppreport
+
+    f_min_width = KINDS["epocpp-bw"]["min_width"]
+    f_short_sources = sorted(
+        {
+            f_origin[f_key]
+            for f_key, f_row in f_rows.items()
+            if f_min_width <= len(f_row) < len(EPOCPP_HEADER)
+        }
+    )
+    for f_source in f_short_sources:
+        f_fresh = {
+            _rowKey(f_r): f_r
+            for f_r in epocppreport.armReportRows(os.path.join(f_data_dir, f_source))
+        }
+        if not f_fresh:
+            continue
+        for f_key, f_row in list(f_rows.items()):
+            if (
+                f_origin[f_key] == f_source
+                and f_min_width <= len(f_row) < len(EPOCPP_HEADER)
+                and f_key in f_fresh
+            ):
+                f_rows[f_key] = list(f_row[:11]) + f_fresh[f_key][11:]
+
+
 def buildDataset(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
     """Build the lines of one TSV (header first, no line ends) from its reports.
 
@@ -1122,6 +1165,8 @@ def buildDataset(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
             f_stitched[f_key] = f_rule.source
             f_rows[f_key] = f_rule_rows[f_key]
             f_origin[f_key] = f_rule.source
+    if f_spec.kind == "epocpp-bw":
+        _backfillEpocppEffective(f_rows, f_origin, f_data_dir)
     f_grid = f_spec.grid
     f_nodes = sorted(
         set(f_grid.nodes if f_grid.nodes is not None else (k[0] for k in f_rows))
@@ -1235,9 +1280,13 @@ def buildDataset(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
     if f_spec.fill == FILL_NAN:
         # a failed run keeps its reported settings (LSMIO's Iterations too); only its empty
         # measurements become nan
+        f_nan_extra = f_kind_spec["nan_extra"]
         for f_key in f_empty:
             for f_col in range(f_m_first, f_m_last + 1):
                 f_out_rows[f_key][f_col] = "nan"
+            if f_nan_extra is not None:
+                for f_col in range(f_nan_extra[0], f_nan_extra[1] + 1):
+                    f_out_rows[f_key][f_col] = "nan"
     f_order = sorted(f_out_rows, key=lambda f_k: (f_k[1], f_k[2], f_k[3], f_k[0]))
     f_lines = ["\t".join(f_kind_spec["header"])]
     f_lines += ["\t".join(f_out_rows[f_key]) for f_key in f_order]
@@ -1351,14 +1400,21 @@ def readSeries(
     try:
         with open(f_tsv_path, newline="") as f_file:
             for f_row in csv.reader(f_file, delimiter="\t"):
-                if len(f_row) <= f_y_col or not f_row[0].strip().isdigit():
+                if not f_row or not f_row[0].strip().isdigit():
+                    continue
+                f_col = (
+                    4
+                    if f_y_col == 11 and (len(f_row) <= 11 or f_row[11] in ("", "NA"))
+                    else f_y_col
+                )
+                if len(f_row) <= f_col:
                     continue
                 if (
                     int(f_row[1]) == f_series.stripes
                     and f_row[2] == f_series.block_size
                     and f_row[3] == f_series.op
                 ):
-                    f_points.append((int(f_row[0]), float(f_row[f_y_col])))
+                    f_points.append((int(f_row[0]), float(f_row[f_col])))
     except OSError as f_err:
         raise PaperDataError(f"cannot read {f_tsv_path}: {f_err}")
     except (ValueError, csv.Error) as f_err:

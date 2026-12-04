@@ -203,8 +203,29 @@ class CompareReportReaderTest(unittest.TestCase):
         with open(f_path_full, "w", encoding="utf-8") as f_f:
             f_f.write(",".join(epocppreport.REPORT_HEADER) + "\n")
             for f_row in f_data_rows:
-                f_full_row = list(f_row) + [""] * 8
+                f_full_row = list(f_row) + [""] * (
+                    len(epocppreport.REPORT_HEADER) - len(f_row)
+                )
                 f_f.write(",".join(f_full_row) + "\n")
+            # When Effective is populated on a bw row, CompareReportReader prefers Effective
+            f_eff_row = [
+                "2",
+                "4",
+                "64K",
+                "write",
+                "5432.18",
+                "4671.70",
+                "2.05",
+                "10",
+                "100",
+                "100",
+                "ok",
+                "1314.78",
+                "4.13",
+                "900.00",
+                "31.40",
+            ]
+            f_f.write(",".join(f_eff_row) + "\n")
 
         with open(f_path_legacy, "w", encoding="utf-8") as f_f:
             f_f.write(",".join(epocppreport._LEGACY_REPORT_HEADER) + "\n")
@@ -214,7 +235,9 @@ class CompareReportReaderTest(unittest.TestCase):
 
         f_pts_full = CompareReportReader.readEpocppArmReport(f_path_full)
         f_pts_legacy = CompareReportReader.readEpocppArmReport(f_path_legacy)
-        self.assertEqual(f_pts_full.values, f_pts_legacy.values)
+        for f_k, f_v in f_pts_legacy.values.items():
+            self.assertEqual(f_pts_full.values[f_k], f_v)
+        self.assertEqual(f_pts_full.values[("", "write", 2, 4, "64K")], 1314.78)
         self.assertEqual(f_pts_full.unreadable_rows, 0)
         self.assertEqual(f_pts_legacy.unreadable_rows, 0)
         self.assertEqual(f_pts_full.values[("", "runtime", 1, 4, "64K")], 12.5)
@@ -350,6 +373,120 @@ class CompareReportReaderTest(unittest.TestCase):
             check=True,
         )
         self.assertEqual(f_proc.stdout.strip(), "False False")
+
+        from unittest.mock import patch
+        from lsmiotool.lib import cli
+        from lsmiotool.lib.compare import (
+            CompareDatasetBuilder,
+            lsmioBaseLabel,
+            uniqueTails,
+        )
+
+        self.assertIsNone(CompareReportReader.nodesOf(None))
+        self.assertIsNone(CompareReportReader.stripesOf(None))
+        self.assertIsNone(CompareReportReader.blockOf(None))
+        self.assertEqual(lsmioBaseLabel("outputs-native-sync-1"), "native-sync")
+        self.assertEqual(uniqueTails([], 2), [])
+
+        with self.assertRaises(TypeError):
+            CompareDatasetBuilder("invalid")  # type: ignore[arg-type]
+
+        f_missing = os.path.join(self.m_tmp_dir, "no_such_epocpp.csv")
+        with self.assertRaises(CompareReportError):
+            CompareReportReader.readEpocppArmReport(f_missing)
+        with self.assertRaises(CompareReportError):
+            CompareReportReader.readEpocppCostReport(f_missing)
+
+        f_arm_unmapped = os.path.join(self.m_tmp_dir, "arm_unmapped.csv")
+        with open(f_arm_unmapped, "w", encoding="utf-8") as f_f:
+            f_f.write(",".join(epocppreport.REPORT_HEADER) + "\n")
+            f_f.write("2,8,64K,write,100.0\n")
+        self.assertEqual(
+            CompareReportReader.readEpocppArmReport(f_arm_unmapped).values, {}
+        )
+
+        f_cost_unmapped = os.path.join(self.m_tmp_dir, "cost_unmapped.csv")
+        with open(f_cost_unmapped, "w", encoding="utf-8") as f_f:
+            f_f.write(",".join(epocppreport.COST_HEADER) + "\n")
+            f_f.write("2,8,64K,native,2.0,1.0,1.0\n")
+        self.assertEqual(
+            CompareReportReader.readEpocppCostReport(f_cost_unmapped).values, {}
+        )
+
+        with patch("csv.DictReader") as f_mock_dr:
+            f_mock_dr.return_value.fieldnames = list(epocppreport.REPORT_HEADER)
+            f_mock_dr.return_value.__iter__.return_value = iter(
+                [{}, {"N": "1"}, {"Metric": "write", "N": "1", "Stripes": "4", "BlockSize": "1M", "Best": "50.0"}]
+            )
+            f_pts = CompareReportReader.readEpocppArmReport(f_arm_unmapped)
+            self.assertEqual(f_pts.values[("", "write", 1, 4, "1M")], 50.0)
+
+        with patch("csv.DictReader") as f_mock_dr:
+            f_mock_dr.return_value.fieldnames = list(epocppreport.COST_HEADER)
+            f_mock_dr.return_value.__iter__.return_value = iter(
+                [{}, {"N": "1"}, {"Backend": "native", "N": "1", "Stripes": "4", "BlockSize": "1M", "IOCost": "0.5"}]
+            )
+            f_cpts = CompareReportReader.readEpocppCostReport(f_cost_unmapped)
+            self.assertEqual(f_cpts.values[("native", "cost", 1, 4, "1M")], 0.5)
+
+        f_backends_dir = os.path.join(self.m_tmp_dir, "backends", "small")
+        os.makedirs(os.path.join(f_backends_dir, "outputs-native"))
+        os.makedirs(os.path.join(f_backends_dir, "outputs-ior"))
+        with open(os.path.join(f_backends_dir, "stray.txt"), "w", encoding="utf-8") as f_f:
+            f_f.write("ignore\n")
+        f_lsm_header = (
+            "Nodes,Stripe count,Stripe size,Operation,Max (MiBs),Min (MiBs),"
+            "Mean (MiBs),StdDev,Elapsed (s)\n"
+        )
+        with open(os.path.join(f_backends_dir, "outputs-ior", "ior-report.csv"), "wb") as f_fb:
+            f_fb.write(f_lsm_header.encode("utf-8") + b"4,4,1M,write,\xff\xfe\n")
+        with open(os.path.join(f_backends_dir, "outputs-native", "lsm-report.csv"), "w", encoding="utf-8") as f_f:
+            f_f.write(f_lsm_header)
+            f_f.write("4,4,1M,write,1000.0,900.0,950.0,10.0,1.0\n")
+            f_f.write("4,4,1M,read,2000.0,1800.0,1900.0,10.0,0.5\n")
+
+        f_req_bk = cli.parseCompareArguments(
+            ["compare", "lsmio", f_backends_dir, "--metrics", "write"]
+        )
+        f_loader_bk = CompareDatasetBuilder(f_req_bk)
+        with self.assertRaises(ValueError):
+            f_loader_bk._readReport(f_arm_unmapped, "unknown")
+        f_loaded_bk = f_loader_bk.load()
+        self.assertEqual(len(f_loaded_bk.arms), 1)
+        self.assertEqual({f_k[1] for f_k in f_loaded_bk.points}, {"write", "read"})
+        with self.assertRaises(CompareSelectionError):
+            CompareDatasetBuilder(
+                cli.parseCompareArguments(
+                    ["compare", "lsmio", f_backends_dir, "--stripes", "16"]
+                )
+            ).build()
+
+        f_empty_bk = os.path.join(self.m_tmp_dir, "empty_bk")
+        os.makedirs(os.path.join(f_empty_bk, "outputs-native"))
+        with open(os.path.join(f_empty_bk, "outputs-native", "lsm-report.csv"), "w", encoding="utf-8") as f_f:
+            f_f.write(f_lsm_header)
+        with self.assertRaises(CompareNoDataError):
+            CompareDatasetBuilder(
+                cli.parseCompareArguments(["compare", "lsmio", f_empty_bk])
+            ).build()
+
+        f_var_dir = os.path.join(self.m_tmp_dir, "variants")
+        for f_sub, f_ok in (("outputs-v1:run", True), ("outputs-v1:base", True), ("outputs-v2:run", True), ("outputs-v2:base", False)):
+            f_d = os.path.join(f_var_dir, f_sub)
+            os.makedirs(f_d)
+            if f_ok:
+                with open(os.path.join(f_d, "lsm-report.csv"), "w", encoding="utf-8") as f_f:
+                    f_f.write(f_lsm_header)
+                    f_f.write("4,4,1M,write,1100.0,900.0,1000.0,10.0,1.0\n")
+                    f_f.write("4,4,1M,read,2200.0,1800.0,2000.0,10.0,0.5\n")
+            else:
+                with open(os.path.join(f_d, "lsm-report.csv"), "wb") as f_fb:
+                    f_fb.write(f_lsm_header.encode("utf-8") + b"4,4,1M,write,\xff\xfe\n")
+        f_loaded_var = CompareDatasetBuilder(
+            cli.parseCompareArguments(["compare", "variants", f_var_dir, "--metrics", "write"])
+        ).load()
+        self.assertEqual(len(f_loaded_var.arms), 1)
+        self.assertEqual({f_k[1] for f_k in f_loaded_var.points}, {"write", "read"})
 
 
 if __name__ == "__main__":
