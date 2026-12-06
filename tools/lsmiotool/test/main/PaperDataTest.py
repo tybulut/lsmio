@@ -323,6 +323,8 @@ class PaperDataFormatTest(unittest.TestCase):
             "ok",
             "968.245",
             "",
+            "950.125",
+            "810.5",
         ]
         self.assertEqual(
             paperdata.formatRow("epocpp-bw", f_bw),
@@ -340,10 +342,14 @@ class PaperDataFormatTest(unittest.TestCase):
                 "ok",
                 "968.25",
                 "",
+                "950.13",
+                "810.50",
             ],
         )
-        # 11-column pre-Effective/StallFactor report pads trailing two empty cells
-        self.assertEqual(paperdata.formatRow("epocpp-bw", f_bw[:11])[11:], ["", ""])
+        # 11-column pre-Effective report pads trailing four empty cells
+        self.assertEqual(
+            paperdata.formatRow("epocpp-bw", f_bw[:11])[11:], ["", "", "", ""]
+        )
         f_rt = [
             "1",
             "4",
@@ -790,8 +796,91 @@ class PaperDataBuildTest(unittest.TestCase):
         self.assertEqual(f_res.padded, [])
         self.assertEqual(
             f_res.lines[1],
-            "1\t4\t1M\twrite\t0.00\t0.00\t0.00" + "\tNA" * 6,
+            "1\t4\t1M\twrite\t0.00\t0.00\t0.00" + "\tNA" * 8,
         )
+        # With fill nan, epocpp-bw placeholder & failed rows write nan in Effective..EffectiveWorst
+        writeReport(
+            self.m_dir,
+            "epbw_nan",
+            "epocpp-report.csv",
+            [
+                ["2", "4", "1M", "write", "", "", "", "0", "", "", "unknown"],
+                ["4", "4", "1M", "write", "100.00", "90.00", "80.00", "1", "10", "10", "ok"],
+            ],
+        )
+        f_nan_res = paperdata.buildDataset(
+            DatasetSpec(
+                "bw_nan.tsv",
+                "epocpp-bw",
+                "epbw_nan",
+                f_grid=Selection([1, 2, 4], [4], ["1M"], ["write"]),
+            ),
+            self.m_dir,
+        )
+        self.assertEqual(
+            f_nan_res.lines[1],
+            "1\t4\t1M\twrite\tnan\tnan\tnan\tNA\tNA\tNA\tNA\tnan\tnan\tnan\tnan",
+        )
+        self.assertEqual(
+            f_nan_res.lines[2],
+            "2\t4\t1M\twrite\tnan\tnan\tnan\t0\t\t\tunknown\tnan\tnan\tnan\tnan",
+        )
+        # When raw logs exist under a legacy 13-col epocpp-bw source, cols 11..14 backfill
+        f_raw_arm = os.path.join(self.m_dir, "outputs-epocpp-native-bw")
+        f_log_dir = os.path.join(f_raw_arm, "2", "2026-11-15")
+        os.makedirs(f_log_dir, exist_ok=True)
+        with open(
+            os.path.join(
+                f_log_dir, "out-epocpp-native-bw-4-1M-2026-11-15-h0-r01.txt"
+            ),
+            "w",
+            encoding="utf-8",
+        ) as f_log:
+            f_log.write(
+                "iwrite,100.00,100.00,100.00,1.00,10,1\n"
+                "iwrite,50.00,50.00,50.00,1.00,10,1\n"
+                "write,100.00,50.00,75.00,2.00,20,2\n"
+                "lsmiotool: data bytes = 2097152 allocated = 2097152 files = 4\n"
+            )
+        writeReport(
+            self.m_dir,
+            "outputs-epocpp-native-bw",
+            "epocpp-report.csv",
+            [
+                [
+                    "2",
+                    "4",
+                    "1M",
+                    "write",
+                    "100.00",
+                    "75.00",
+                    "50.00",
+                    "1",
+                    "2097152",
+                    "2097152",
+                    "ok",
+                    "66.67",
+                    "1.50",
+                ]
+            ],
+        )
+        f_backfilled = paperdata.buildDataset(
+            DatasetSpec("bf.tsv", "epocpp-bw", "outputs-epocpp-native-bw"),
+            self.m_dir,
+        )
+        self.assertTrue(
+            f_backfilled.lines[1].endswith("\t66.67\t1.50\t66.67\t66.67")
+        )
+        f_short_log_dir = os.path.join(self.m_dir, "epshort", "2", "2026-11-15")
+        os.makedirs(f_short_log_dir, exist_ok=True)
+        with open(
+            os.path.join(
+                f_short_log_dir, "out-epocpp-native-bw-4-1M-2026-11-15-h0-r01.txt"
+            ),
+            "w",
+            encoding="utf-8",
+        ) as f_log:
+            f_log.write("write,100.00,50.00,75.00,2.00,20,2\n")
         writeReport(
             self.m_dir,
             "epshort",
@@ -1797,6 +1886,23 @@ class PaperDataReadSeriesTest(unittest.TestCase):
             f_cost_series = paperdata.SeriesSpec("N", "cost.tsv", 4, "1M", "native", 6)
             self.assertEqual(
                 paperdata.readSeries(f_cost_path, f_cost_series), ([2], [1.13])
+            )
+            f_epbw_path = os.path.join(f_dir, "epbw.tsv")
+            with open(f_epbw_path, "w", newline="") as f_file:
+                f_file.write("\r\n")
+                f_file.write(
+                    "1\t4\t1M\twrite\t0.00\t0.00\t0.00" + "\tNA" * 8 + "\r\n"
+                )
+                f_file.write(
+                    "2\t4\t1M\twrite\t100.00\t80.00\t50.00\t10\t100\t100\tok\t66.67\t1.50\r\n"
+                )
+                f_file.write(
+                    "4\t4\t1M\twrite\t200.00\t180.00\t150.00\t10\t100\t100\tok\t\t\r\n"
+                )
+            f_epbw_series = paperdata.SeriesSpec("E", "epbw.tsv", 4, "1M", "write", 11)
+            self.assertEqual(
+                paperdata.readSeries(f_epbw_path, f_epbw_series),
+                ([1, 2, 4], [0.0, 66.67, 200.0]),
             )
 
     def testMissingTsvIsAnError(self) -> None:

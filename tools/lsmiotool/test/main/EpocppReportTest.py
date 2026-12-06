@@ -267,7 +267,15 @@ class EpocppReportTest(EpocppArchiveFixture):
         self.assertEqual(f_rows[0]["DataCheck"], "ok")
         self.assertEqual(f_rows[1]["DataCheck"], "")
         # Without per-dump rows there is no whole-run rate
-        self.assertEqual((f_rows[0]["Effective"], f_rows[0]["StallFactor"]), ("", ""))
+        self.assertEqual(
+            (
+                f_rows[0]["Effective"],
+                f_rows[0]["StallFactor"],
+                f_rows[0]["EffectiveMean"],
+                f_rows[0]["EffectiveWorst"],
+            ),
+            ("", "", "", ""),
+        )
 
         f_rows = _rows(
             epocppreport.writeArmReport(
@@ -369,13 +377,34 @@ class EpocppReportTest(EpocppArchiveFixture):
         )
         f_write, f_read = _rows(epocppreport.writeArmReport(f_arm))
         self.assertEqual(f_write["Best"], "100.00")
+        # Run 1 writes 3 MiB in 1/100 + 1/100 + 1/1 = 1.02 s -> 2.941176 MiB/s;
+        # Run 2 writes 3 MiB in 3/50 = 0.06 s -> 50.00 MiB/s; mean = 26.47, worst = 2.94
         self.assertEqual(
-            (f_write["Effective"], f_write["StallFactor"]), ("50.00", "2.00")
+            (
+                f_write["Effective"],
+                f_write["StallFactor"],
+                f_write["EffectiveMean"],
+                f_write["EffectiveWorst"],
+            ),
+            ("50.00", "2.00", "26.47", "2.94"),
         )
         # Run 1 reads 3 MiB in 1/90 + 1/30 + 1/60 s: 49.09 MiB/s, more than run 2's 40
         self.assertEqual(f_read["Best"], "90.00")
         self.assertEqual(
-            (f_read["Effective"], f_read["StallFactor"]), ("49.09", "1.83")
+            (
+                f_read["Effective"],
+                f_read["StallFactor"],
+                f_read["EffectiveMean"],
+                f_read["EffectiveWorst"],
+            ),
+            ("49.09", "1.83", "44.55", "40.00"),
+        )
+        # timeSeries uses Effective when per-dump rates exist
+        self.assertEqual(
+            epocppreport.timeSeries(f_arm, "write", 4, "1M"), ([2], [50.0])
+        )
+        self.assertEqual(
+            epocppreport.timeSeries(f_arm, "read", 4, "1M"), ([2], [49.09])
         )
         f_run = epocppreport.parseRunLog(
             _log(
@@ -413,16 +442,28 @@ class EpocppReportTest(EpocppArchiveFixture):
     def testWallTimeRowsHaveNoRate(self) -> None:
         f_arm = self._arm("epocpp-posix", "POSIX", {(2, 4, "1M"): [_log(1.0)]})
         f_row = _rows(epocppreport.writeArmReport(f_arm))[0]
-        self.assertEqual((f_row["Effective"], f_row["StallFactor"]), ("", ""))
+        self.assertEqual(
+            (
+                f_row["Effective"],
+                f_row["StallFactor"],
+                f_row["EffectiveMean"],
+                f_row["EffectiveWorst"],
+            ),
+            ("", "", "", ""),
+        )
 
     def testReportsFromBeforeTheRateColumnsAreStillRead(self) -> None:
-        # A report written with the header before Effective and StallFactor
+        # Reports written with 11-col or 13-col legacy headers are still read
         f_arm = self._arm("epocpp-baseline", "NONE", {(2, 4, "1M"): [_log(1.0, 0)]})
         f_path = os.path.join(f_arm, epocppreport.ARM_REPORT_FILE)
-        with open(f_path, "w", encoding="utf-8") as f_f:
-            f_f.write(",".join(epocppreport.REPORT_HEADER[:-2]) + "\n")
-            f_f.write("2,4,1M,runtime,1.000000,1.000000,1.000000,1,0,0,ok\n")
-        self.assertEqual(epocppreport.readReport(f_path)[0]["Best"], "1.000000")
+        for f_hdr, f_extra in (
+            (epocppreport.REPORT_HEADER[:-4], ""),
+            (epocppreport.REPORT_HEADER[:-2], ",,"),
+        ):
+            with open(f_path, "w", encoding="utf-8") as f_f:
+                f_f.write(",".join(f_hdr) + "\n")
+                f_f.write(f"2,4,1M,runtime,1.000000,1.000000,1.000000,1,0,0,ok{f_extra}\n")
+            self.assertEqual(epocppreport.readReport(f_path)[0]["Best"], "1.000000")
 
     def testStaleArmReportAndUncountedRuns(self) -> None:
         # A run without its byte count leaves the data check open
@@ -708,6 +749,38 @@ class EpocppCommandLineTest(unittest.TestCase):
         with patch("sys.stderr", f_err), patch("sys.stdout", io.StringIO()):
             self.assertEqual(main.ArchiveMain(f_request=f_req).run(), 1)
         self.assertIn("--source", f_err.getvalue())
+
+        with tempfile.TemporaryDirectory() as f_tmp:
+            f_bad = os.path.join(f_tmp, "bad.csv")
+            with open(f_bad, "w", encoding="utf-8") as f_f:
+                f_f.write("A,B,C\n1,2,3\n")
+            with self.assertRaises(ValueError):
+                epocppreport.readReport(f_bad)
+
+            f_arm_dir = os.path.join(f_tmp, "outputs-epocpp-native")
+            os.makedirs(f_arm_dir)
+            self.assertEqual(
+                epocppreport.timeSeries(f_arm_dir, "cost", 4, "1M"), ([], [])
+            )
+            self.assertEqual(
+                epocppreport.timeSeries(f_arm_dir, "write", 4, "1M"), ([], [])
+            )
+
+            f_cost = os.path.join(f_tmp, epocppreport.COST_REPORT_FILE)
+            with open(f_cost, "w", encoding="utf-8") as f_f:
+                f_f.write(",".join(epocppreport.COST_HEADER) + "\n")
+                f_f.write("2,4,1M,posix,1.5,1.0,0.5\n")
+                f_f.write("4,4,1M,native,1.3,1.0,0.3\n")
+            self.assertEqual(
+                epocppreport.timeSeries(f_arm_dir, "cost", 4, "1M"), ([4], [0.3])
+            )
+
+        f_rect_deck = (
+            "nx = 128\nny = 64\nnppc = 64\nnsteps = 10\n"
+            "nstep_snapshot = 1\ndump_first = T\ndump_last = F\nbegin:species\n"
+        )
+        self.assertIsNone(epocppreport.deckPayloadBytes(f_rect_deck))
+        self.assertEqual(epocppreport._dataCheck(None, 1024, False), "unknown")
 
 
 if __name__ == "__main__":

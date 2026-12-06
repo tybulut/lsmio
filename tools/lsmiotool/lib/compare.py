@@ -442,7 +442,7 @@ class CompareReportReader:
                 f_fieldnames = tuple(f_reader.fieldnames or ())
                 if f_fieldnames not in (
                     epocppreport.REPORT_HEADER,
-                    epocppreport._LEGACY_REPORT_HEADER,
+                    *epocppreport._LEGACY_REPORT_HEADERS,
                 ):
                     raise CompareReportError(
                         f_path,
@@ -465,8 +465,14 @@ class CompareReportReader:
                         continue
                     if (f_stripes, f_block) not in _COMBINATIONS_SET:
                         continue
+                    f_eff = (f_row.get("Effective") or "").strip()
+                    f_cell = (
+                        f_eff
+                        if f_metric in ("write", "read") and f_eff
+                        else f_row.get("Best")
+                    )
                     f_values[("", f_metric, f_nodes, f_stripes, f_block)] = cls.valueOf(
-                        f_row.get("Best")
+                        f_cell
                     )
         except (OSError, UnicodeDecodeError, csv.Error) as f_err:
             raise CompareReportError(f_path, f_err) from f_err
