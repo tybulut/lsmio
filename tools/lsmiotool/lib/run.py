@@ -1499,6 +1499,29 @@ class RunPlanner:
     # Deprecated spelling retained so older manifests and scripts keep working
     SCALE_ALIASES: Dict[str, str] = {"baseline": "variants"}
 
+    # Stripe count kept on sites whose benchmark roots are not Lustre (profile lustre:
+    # false), where a stripe count has no effect
+    NON_LUSTRE_STRIPE_COUNT = 4
+
+    @classmethod
+    def combinationsFor(cls, f_profile: Any) -> Tuple[Combination, ...]:
+        """ORDERED_COMBINATIONS, or only its NON_LUSTRE_STRIPE_COUNT ones off Lustre."""
+        if getattr(f_profile, "lustre", True):
+            return cls.ORDERED_COMBINATIONS
+        return tuple(
+            f_c
+            for f_c in cls.ORDERED_COMBINATIONS
+            if f_c.stripe_count == cls.NON_LUSTRE_STRIPE_COUNT
+        )
+
+    @classmethod
+    def combinationHours(cls, f_hours: int, f_profile: Any) -> int:
+        """f_hours, sized for all ORDERED_COMBINATIONS, scaled to the share of them the
+        site runs (combinationsFor) and rounded up: half off Lustre, unchanged on it."""
+        f_run = len(cls.combinationsFor(f_profile))
+        f_all = len(cls.ORDERED_COMBINATIONS)
+        return -(-f_hours * f_run // f_all)
+
     SCALE_MATRICES: Dict[str, Tuple[ScalePoint, ...]] = {
         "local": (ScalePoint(f_tasks=1, f_ppn=1, f_nodes=1),),
         "bake": (
@@ -1702,6 +1725,22 @@ class RunPlanner:
                 f"Allowed setups: {sorted(cls.ALLOWED_SETUPS[f_target])}"
             )
 
+        # 3b. --ssd where ssd is hdd (same root and same Lustre pool) would only repeat
+        # the hdd run; Viking2 shares the root but stripes ssd onto its flash pool
+        if f_request.ssd:
+            f_hdd_root = f_profile.getBenchmarkRoot(StorageClass.HDD)
+            f_ssd_root = f_profile.getBenchmarkRoot(StorageClass.SSD)
+            if os.path.normpath(f_hdd_root) == os.path.normpath(
+                f_ssd_root
+            ) and f_profile.getLustrePool(StorageClass.HDD) == f_profile.getLustrePool(
+                StorageClass.SSD
+            ):
+                raise PlanValidationError(
+                    f"--ssd is not supported on site '{f_profile.name}': its ssd "
+                    f"benchmark root and Lustre pool are its hdd ones ({f_hdd_root}), "
+                    "so an ssd run would repeat the hdd run; run without --ssd"
+                )
+
         # 4. Resource policy lookup
         f_shape = "large" if f_scale == "large" else "small"
         f_resource_policy = f_profile.getResourcePolicy(f_shape)
@@ -1756,8 +1795,10 @@ class RunPlanner:
                 f_target == "epocpp"
                 and f_resource_policy.walltime_policy == "slurm_nodes"
             ):
-                # One point runs every arm, each 6 combinations x the repeats
-                f_hours = cls.epocppPointHours(f_scale, f_sp)
+                # One point runs every arm, each planned combination x the repeats
+                f_hours = cls.combinationHours(
+                    cls.epocppPointHours(f_scale, f_sp), f_profile
+                )
                 if f_request.fast:
                     f_hours = max(1, min(23, f_hours // 2))
                 f_walltime = f"{f_hours:02d}:00:00"
@@ -1771,7 +1812,9 @@ class RunPlanner:
                     getattr(f_request, "backends", None) or DEFAULT_LSMIO_BACKENDS
                 )
                 time_per_backend = max(1, f_sp.nodes // 3)
-                calc_hours = 2 + (n_backends * time_per_backend)
+                calc_hours = 2 + cls.combinationHours(
+                    n_backends * time_per_backend, f_profile
+                )
                 if f_request.fast:
                     calc_hours = calc_hours // 2
                     max_hours = 23
@@ -1791,7 +1834,7 @@ class RunPlanner:
                     if v not in (None, "", "default", "base")
                 )
                 total_runs = (1 + var_cnt) if var_cnt > 0 else 2
-                calculated_hours = 2 + (total_runs * 2)
+                calculated_hours = 2 + cls.combinationHours(total_runs * 2, f_profile)
                 if f_request.fast:
                     calculated_hours = calculated_hours // 2
                     min_hours = 2
@@ -1815,7 +1858,7 @@ class RunPlanner:
                     for v in f_request.variants
                     if v not in (None, "", "default", "base")
                 )
-                calculated_hours = 2 + (total_runs * 2)
+                calculated_hours = 2 + cls.combinationHours(total_runs * 2, f_profile)
                 if f_request.fast:
                     calculated_hours = calculated_hours // 2
                     min_hours = 2
@@ -1826,7 +1869,7 @@ class RunPlanner:
                 f_wallhour = max(min_hours, min(max_hours, calculated_hours))
                 f_walltime = f"{f_wallhour:02d}:00:00"
             elif f_resource_policy.walltime_policy == "slurm_nodes":
-                raw_hours = 2 + (f_sp.nodes // 3)
+                raw_hours = 2 + cls.combinationHours(f_sp.nodes // 3, f_profile)
                 if f_request.fast:
                     f_wallhour = max(1, min(23, raw_hours // 2))
                 else:
@@ -2019,7 +2062,7 @@ class RunPlanner:
             f_request=f_normalized_request,
             f_profile=f_profile,
             f_scale_points=f_scale_points,
-            f_combinations=cls.ORDERED_COMBINATIONS,
+            f_combinations=cls.combinationsFor(f_profile),
             f_scheduled_points=tuple(f_scheduled_points),
             f_tokens=tuple(f_tokens),
             f_manifest_timestamp=f_manifest_timestamp,
@@ -2319,8 +2362,9 @@ class ManifestSerializer:
         "cancellation",
         "lustre_pools",
     }
-    # srun_mpi: srun --mpi type, written only when the site profile sets it
-    OPTIONAL_SITE_KEYS: Set[str] = {"srun_mpi"}
+    # srun_mpi: srun --mpi type, written only when the site profile sets it; lustre:
+    # written only when false; exclusive: written only when true
+    OPTIONAL_SITE_KEYS: Set[str] = {"srun_mpi", "lustre", "exclusive"}
     REQUIRED_BENCHMARK_ROOT_KEYS: Set[str] = {"hdd", "ssd"}
     REQUIRED_LUSTRE_POOL_KEYS: Set[str] = {"hdd", "ssd"}
     REQUIRED_RESOURCE_SHAPES: Set[str] = {"small", "large"}
@@ -2894,6 +2938,20 @@ class ManifestSerializer:
                     f"site.lustre_pools.{f_lp_name} must be string or null, got: {f_lp_val!r}"
                 )
 
+        # Validate lustre (optional, written only when false)
+        f_site_lustre = f_site_raw.get("lustre", True)
+        if not isinstance(f_site_lustre, bool):
+            raise ManifestValidationError(
+                f"site.lustre must be a boolean, got: {f_site_lustre!r}"
+            )
+
+        # Validate exclusive (optional, written only when true; older manifests lack it)
+        f_site_exclusive = f_site_raw.get("exclusive", False)
+        if not isinstance(f_site_exclusive, bool):
+            raise ManifestValidationError(
+                f"site.exclusive must be a boolean, got: {f_site_exclusive!r}"
+            )
+
         # Validate executables
         f_ex_raw = f_site_raw["executables"]
         if not isinstance(f_ex_raw, dict):
@@ -3066,6 +3124,8 @@ class ManifestSerializer:
                 f_rank_identity=f_rank_identity,
                 f_cancellation=f_cancellation,
                 f_lustre_pools=f_l_pools,
+                f_lustre=f_site_lustre,
+                f_exclusive=f_site_exclusive,
             )
         except Exception as f_err:
             raise ManifestValidationError(f"Invalid site profile: {f_err}")
@@ -4220,6 +4280,8 @@ class RunOrchestrator:
             f_rank_identity=f_profile.rank_identity,
             f_cancellation=f_profile.cancellation,
             f_lustre_pools=f_profile.lustre_pools,
+            f_lustre=f_profile.lustre,
+            f_exclusive=f_profile.exclusive,
         )
 
     @staticmethod
@@ -5547,8 +5609,8 @@ class RunOrchestrator:
                     f_profile.install_prefix, "bin", "lsmiotool-worker"
                 )
 
-            # ARCHER2 compute nodes cannot read /home: run a copy from the work file
-            # system instead, like bmtool's relocation
+            # ARCHER2 and Cirrus compute nodes cannot read /home: run a copy from the
+            # work file system instead, like bmtool's relocation
             from lsmiotool.lib.relocate import RelocationError, relocateForSite
 
             try:

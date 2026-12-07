@@ -104,8 +104,23 @@ class SiteResolutionError(Exception):
 # Site helpers (detection by LSMIO_ENV, hostname and groups)
 # -------------------------------------------------------------------------
 
-# Default ARCHER2 work root when ARCHER2_WORK_ROOT is unset (bmtool vars.in.sh)
+# Default work roots when <SITE>_WORK_ROOT is unset (bmtool vars.in.sh); compute nodes
+# on these sites cannot read /home
 ARCHER2_DEFAULT_WORK_ROOT_PARENT = "/work/e281/e281"
+CIRRUS_DEFAULT_WORK_ROOT_PARENT = "/epccfs/e281/e281"
+WORK_ROOT_PARENTS: Dict[str, str] = {
+    "ARCHER2": ARCHER2_DEFAULT_WORK_ROOT_PARENT,
+    "CIRRUS": CIRRUS_DEFAULT_WORK_ROOT_PARENT,
+}
+
+# Production sites LSMIO_ENV may name
+PRODUCTION_SITES: Tuple[str, ...] = (
+    "VIKING",
+    "VIKING2",
+    "ARCHER2",
+    "CIRRUS",
+    "ISAMBARD",
+)
 
 # File names bm_adios --lsmio-plugin loads from ADIOS2_PLUGIN_PATH (bmtool:535, batch.in.sh:164)
 ADIOS_PLUGIN_LIBRARY_NAMES: Tuple[str, ...] = (
@@ -124,25 +139,28 @@ def _containsWord(f_text: str, f_word: str) -> bool:
     )
 
 
-def resolveArcher2WorkRoot(f_environ: Optional[Mapping[str, str]] = None) -> str:
+def resolveWorkRoot(f_site: str, f_environ: Optional[Mapping[str, str]] = None) -> str:
     """
-    Resolve the ARCHER2 work root exactly like bmtool:
-    ``${ARCHER2_WORK_ROOT:=/work/e281/e281/${USER:-$(id -un)}}``.
+    Resolve the work root of a site whose compute nodes cannot read /home (ARCHER2,
+    CIRRUS) like bmtool: ``${<SITE>_WORK_ROOT:=<parent>/${USER:-$(id -un)}}``.
 
-    A non-empty ARCHER2_WORK_ROOT override is honoured; it must be an absolute path
+    A non-empty <SITE>_WORK_ROOT override is honoured; it must be an absolute path
     without control characters.
     """
+    if f_site not in WORK_ROOT_PARENTS:
+        raise SiteResolutionError(f"Site {f_site!r} has no work root")
+    f_var = f"{f_site}_WORK_ROOT"
     f_env = os.environ if f_environ is None else f_environ
-    f_override = f_env.get("ARCHER2_WORK_ROOT")
+    f_override = f_env.get(f_var)
     if f_override is not None and f_override.strip():
         f_root = f_override.strip()
         if any(ord(f_c) < 32 or ord(f_c) == 127 for f_c in f_root):
             raise SiteResolutionError(
-                f"ARCHER2_WORK_ROOT contains control characters: {f_root!r}"
+                f"{f_var} contains control characters: {f_root!r}"
             )
         if not f_root.startswith("/"):
             raise SiteResolutionError(
-                f"ARCHER2_WORK_ROOT must be an absolute path, got: {f_root!r}"
+                f"{f_var} must be an absolute path, got: {f_root!r}"
             )
         return os.path.normpath(f_root)
 
@@ -154,13 +172,18 @@ def resolveArcher2WorkRoot(f_environ: Optional[Mapping[str, str]] = None) -> str
             f_user = getpass.getuser()
         except Exception as f_err:
             raise SiteResolutionError(
-                "Cannot resolve ARCHER2 work root: USER is unset and the login name is unknown"
+                f"Cannot resolve {f_site} work root: USER is unset and the login name is unknown"
             ) from f_err
     if not f_user or "/" in f_user or f_user in (".", "..") or "\0" in f_user:
         raise SiteResolutionError(
-            f"Invalid user name for ARCHER2 work root: {f_user!r}"
+            f"Invalid user name for {f_site} work root: {f_user!r}"
         )
-    return os.path.join(ARCHER2_DEFAULT_WORK_ROOT_PARENT, f_user)
+    return os.path.join(WORK_ROOT_PARENTS[f_site], f_user)
+
+
+def resolveArcher2WorkRoot(f_environ: Optional[Mapping[str, str]] = None) -> str:
+    """ARCHER2 work root: ``${ARCHER2_WORK_ROOT:=/work/e281/e281/${USER}}``."""
+    return resolveWorkRoot("ARCHER2", f_environ)
 
 
 def findAdiosPluginLibrary(f_install_prefix: str) -> Optional[str]:
@@ -707,6 +730,8 @@ class SiteProfile:
         "m_rank_identity",
         "m_cancellation",
         "m_lustre_pools",
+        "m_lustre",
+        "m_exclusive",
         "_frozen",
     )
 
@@ -725,6 +750,8 @@ class SiteProfile:
         f_rank_identity: RankIdentityPolicy,
         f_cancellation: CancellationPolicy,
         f_lustre_pools: Mapping[Union[StorageClass, str], Optional[str]],
+        f_lustre: bool = True,
+        f_exclusive: bool = False,
     ) -> None:
         if not isinstance(f_name, str) or not f_name:
             raise SiteResolutionError(
@@ -745,6 +772,16 @@ class SiteProfile:
         if not isinstance(f_test_only, bool):
             raise SiteResolutionError(
                 f"test_only must be a boolean, got: {f_test_only!r}"
+            )
+        if not isinstance(f_lustre, bool):
+            raise SiteResolutionError(f"lustre must be a boolean, got: {f_lustre!r}")
+        if not isinstance(f_exclusive, bool):
+            raise SiteResolutionError(
+                f"exclusive must be a boolean, got: {f_exclusive!r}"
+            )
+        if f_exclusive and f_scheduler != SchedulerKind.SLURM:
+            raise SiteResolutionError(
+                f"exclusive is only valid for Slurm sites, got scheduler: {f_scheduler.value!r}"
             )
         if not isinstance(f_install_prefix, str) or not f_install_prefix.startswith(
             "/"
@@ -822,6 +859,8 @@ class SiteProfile:
         super().__setattr__("m_rank_identity", f_rank_identity)
         super().__setattr__("m_cancellation", f_cancellation)
         super().__setattr__("m_lustre_pools", f_norm_pools)
+        super().__setattr__("m_lustre", f_lustre)
+        super().__setattr__("m_exclusive", f_exclusive)
         super().__setattr__("_frozen", True)
 
     def __setattr__(self, f_key: str, f_value: Any) -> None:
@@ -916,6 +955,16 @@ class SiteProfile:
         return self.m_lustre_pools[f_sc]
 
     @property
+    def lustre(self) -> bool:
+        """False when the benchmark roots are not Lustre (no lfs setstripe)."""
+        return self.m_lustre
+
+    @property
+    def exclusive(self) -> bool:
+        """True when Slurm jobs ask for whole nodes (#SBATCH --exclusive)."""
+        return self.m_exclusive
+
+    @property
     def requires_credentials(self) -> bool:
         return self.m_scheduler == SchedulerKind.SLURM
 
@@ -943,7 +992,8 @@ class SiteProfile:
                 )
 
     def toDict(self) -> Dict[str, Any]:
-        """Canonical dictionary (the manifest's site); srun_mpi only when set."""
+        """Canonical dictionary (the manifest's site); srun_mpi only when set, lustre only
+        when false, exclusive only when true."""
         f_out: Dict[str, Any] = {
             "name": self.m_name,
             "scheduler": self.m_scheduler.value,
@@ -965,6 +1015,10 @@ class SiteProfile:
         }
         if self.m_launcher.srun_mpi is not None:
             f_out["srun_mpi"] = self.m_launcher.srun_mpi
+        if not self.m_lustre:
+            f_out["lustre"] = False
+        if self.m_exclusive:
+            f_out["exclusive"] = True
         return f_out
 
 
@@ -1048,13 +1102,18 @@ class EnvironmentResolver:
         Site detection order and rules:
         - If LSMIO_ENV is set:
           - "DEV" requires explicit f_test_mode=True.
-          - Known production sites: "VIKING", "VIKING2", "ARCHER2", "ISAMBARD".
+          - Known production sites: PRODUCTION_SITES.
           - Unknown values raise SiteResolutionError.
         - If LSMIO_ENV is not set, the first matching rule wins, in this fixed order:
             1. Viking: hostname contains the word "viking" (grep -w)
             2. Viking2: hostname contains the word "viking2" (grep -w)
-            3. Archer2: groups contain the word "archer2" (grep -w), or "archer2" in hostname
-            4. Isambard: hostname starts with "xci" or "nid"
+            3. Archer2: "archer2" in hostname
+            4. Cirrus: "cirrus" in hostname
+            5. Archer2: groups contain the word "archer2" (grep -w)
+            6. Cirrus: groups contain the word "cirrus" (grep -w, e.g. cirrus-ex-login)
+            7. Isambard: hostname starts with "xci" or "nid"
+          - Hostname evidence beats group evidence: a user in both the archer2 and
+            cirrus groups on a cirrus host is CIRRUS.
           - e.g. an ARCHER2 compute node (nid001234) in group archer2 is ARCHER2.
           - Unknown production sightings fail closed unless f_test_mode is True (yielding "DEV").
         """
@@ -1069,7 +1128,7 @@ class EnvironmentResolver:
                         "DEV environment requires explicit test_mode=True"
                     )
                 return "DEV"
-            if f_site in {"VIKING", "VIKING2", "ARCHER2", "ISAMBARD"}:
+            if f_site in PRODUCTION_SITES:
                 return f_site
             raise SiteResolutionError(f"Unknown LSMIO_ENV value: {f_lsmio_env!r}")
 
@@ -1079,13 +1138,23 @@ class EnvironmentResolver:
         f_raw_groups = cls._getSystemGroups() if f_groups is None else list(f_groups)
         f_grps = [str(g).strip().lower() for g in f_raw_groups]
 
-        # First match wins, in bmtool's order: viking, viking2, archer2, isambard
+        # First match wins: viking, viking2 (hostname), then ARCHER2/CIRRUS with
+        # hostname evidence before group evidence (archer2 host, cirrus host,
+        # archer2 group, cirrus group), so a user in both groups resolves by the
+        # host it is on; isambard (xci/nid prefix) last
+        f_grp_text = " ".join(f_grps)
         if _containsWord(f_hn, "viking"):
             return "VIKING"
         if _containsWord(f_hn, "viking2"):
             return "VIKING2"
-        if _containsWord(" ".join(f_grps), "archer2") or "archer2" in f_hn:
+        if "archer2" in f_hn:
             return "ARCHER2"
+        if "cirrus" in f_hn:
+            return "CIRRUS"
+        if _containsWord(f_grp_text, "archer2"):
+            return "ARCHER2"
+        if _containsWord(f_grp_text, "cirrus"):
+            return "CIRRUS"
         if f_hn.startswith("xci") or f_hn.startswith("nid"):
             return "ISAMBARD"
 
@@ -1323,6 +1392,8 @@ class EnvironmentResolver:
             f_rank_identity=f_rank_identity,
             f_cancellation=f_cancellation,
             f_lustre_pools=f_pools,
+            f_lustre=f_record.lustre,
+            f_exclusive=f_record.exclusive,
         )
 
     @classmethod

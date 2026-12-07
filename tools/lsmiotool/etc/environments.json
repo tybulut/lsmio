@@ -45,6 +45,8 @@
   },
   "ARCHER2": {
   },
+  "CIRRUS": {
+  },
   "RUN_PROFILES": {
     "schema_version": 1,
     "profiles": {
@@ -318,6 +320,77 @@
           "hdd": null,
           "ssd": null
         }
+      },
+      "CIRRUS": {
+        "scheduler": "slurm",
+        "launcher": "srun",
+        "certification": "configured",
+        "test_only": false,
+        "benchmark_roots": {
+          "hdd": "/epccfs/e281/e281/{user}/benchmark",
+          "ssd": "/epccfs/e281/e281/{user}/benchmark"
+        },
+        "install_prefix": "/epccfs/e281/e281/{user}/usr",
+        "executables": {
+          "ior": "ior",
+          "lmp": "lmp",
+          "bm_native": "bm_native",
+          "bm_adios": "bm_adios",
+          "bm_rocksdb": "bm_rocksdb",
+          "bm_leveldb": "bm_leveldb",
+          "bm_manager": "bm_manager",
+          "epocpp": "epocpp"
+        },
+        "modules": [
+          "craype-network-ofi",
+          "PrgEnv-gnu/8.6.0",
+          "craype-x86-turin",
+          "craype-network-ofi",
+          "gcc-native/14.2",
+          "cray-mpich/8.1.32",
+          "cray-hdf5-parallel/1.14.3.5",
+          "cray-fftw/3.3.10.10",
+          "load-epcc-module",
+          "cmake/4.1.2",
+          "cray-python/3.11.7"
+        ],
+        "resources": {
+          "small": {
+            "walltime_policy": "slurm_nodes",
+            "queue": null,
+            "partition": "standard",
+            "qos": "standard",
+            "memory": null,
+            "mail_mode": "END,FAIL",
+            "pmem": null,
+            "pvmem": null
+          },
+          "large": {
+            "walltime_policy": "slurm_nodes",
+            "queue": null,
+            "partition": "standard",
+            "qos": "standard",
+            "memory": null,
+            "mail_mode": "END,FAIL",
+            "pmem": null,
+            "pvmem": null
+          }
+        },
+        "rank_identity": {
+          "global": "SLURM_PROCID",
+          "node": "SLURMD_NODENAME",
+          "local": "SLURM_LOCALID"
+        },
+        "cancellation": {
+          "poll_interval_seconds": 8,
+          "grace_seconds": 120
+        },
+        "lustre_pools": {
+          "hdd": null,
+          "ssd": null
+        },
+        "lustre": false,
+        "exclusive": true
       },
       "ISAMBARD": {
         "scheduler": "pbs",

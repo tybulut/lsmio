@@ -20,6 +20,7 @@ cmake \
   -DBUILD_gflags_LIBS=On \
   -DCMAKE_INSTALL_PREFIX:PATH=$HOME/src/usr \
   -DCMAKE_INSTALL_LIBDIR=lib \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   ../gflags
 
 make -j16 \

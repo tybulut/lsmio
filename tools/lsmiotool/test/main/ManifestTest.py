@@ -39,6 +39,7 @@ from lsmiotool.lib.run import (
     ManifestDocument,
     ManifestSerializer,
     ManifestValidationError,
+    RunOrchestrator,
     RunPlan,
     RunPlanner,
     RunRequest,
@@ -208,6 +209,84 @@ class ManifestTest(unittest.TestCase):
             f_bad["site"][f_key] = f_val
             with self.assertRaises(ManifestValidationError):
                 ManifestSerializer.deserialize(f_bad)
+
+    def testSiteExclusive(self) -> None:
+        """exclusive is written under site only when true, survives a reload (so
+        --resume keeps it), reads false when absent (older manifests), and must be a
+        boolean."""
+        f_req = RunRequest(
+            f_target="lsmio", f_scale="local", f_ssd=False, f_setup="NATIVE"
+        )
+        f_cirrus = self.m_registry.getProfile("CIRRUS")
+        f_plan = RunPlanner.createPlan(
+            f_request=f_req,
+            f_profile=f_cirrus,
+            f_run_id_source=lambda: "run-test-exclusive",
+            f_clock=lambda: "2026-12-07T12:00:00Z",
+            f_token_source=iter(f"lm-{f_i:024x}" for f_i in range(100)).__next__,
+        )
+        f_json = ManifestSerializer.serialize(f_plan)
+        f_dict = json.loads(f_json)
+        self.assertIs(f_dict["site"]["exclusive"], True)
+        f_doc = ManifestSerializer.deserialize(f_dict)
+        self.assertIs(f_doc.site.exclusive, True)
+        self.assertEqual(f_doc.site.toDict(), f_cirrus.toDict())
+        self.assertEqual(ManifestSerializer.serialize(f_doc), f_json)
+
+        # An arm's profile copy (executable overrides) keeps the flag
+        f_arm = RunOrchestrator._profileWithOverrides(
+            f_cirrus, {"bm_native": "/opt/main/bin/bm_native"}
+        )
+        self.assertIsNot(f_arm, f_cirrus)
+        self.assertIs(f_arm.exclusive, True)
+
+        # A manifest written before exclusive existed still loads, as false
+        f_old = copy.deepcopy(f_dict)
+        del f_old["site"]["exclusive"]
+        self.assertIs(ManifestSerializer.deserialize(f_old).site.exclusive, False)
+
+        # A site without the flag writes no key
+        f_viking_plan = RunPlanner.createPlan(
+            f_request=f_req,
+            f_profile=self.m_viking2_profile,
+            f_run_id_source=lambda: "run-test-no-exclusive",
+            f_clock=lambda: "2026-12-07T12:00:00Z",
+            f_token_source=iter(f"lm-{f_i:024x}" for f_i in range(100)).__next__,
+        )
+        self.assertNotIn(
+            "exclusive", json.loads(ManifestSerializer.serialize(f_viking_plan))["site"]
+        )
+
+        for f_val in ("true", 1, None):
+            f_bad = copy.deepcopy(f_dict)
+            f_bad["site"]["exclusive"] = f_val
+            with self.subTest(f_val=repr(f_val)):
+                with self.assertRaises(ManifestValidationError) as f_ctx:
+                    ManifestSerializer.deserialize(f_bad)
+                self.assertEqual(
+                    str(f_ctx.exception),
+                    f"site.exclusive must be a boolean, got: {f_val!r}",
+                )
+
+        # Non-Slurm manifests reject exclusive: true via SiteProfile validation
+        for f_non_slurm in ("ISAMBARD", "DEV"):
+            f_ns_profile = self.m_registry.getProfile(f_non_slurm)
+            f_ns_plan = RunPlanner.createPlan(
+                f_request=f_req,
+                f_profile=f_ns_profile,
+                f_run_id_source=lambda: f"run-test-exclusive-{f_non_slurm.lower()}",
+                f_clock=lambda: "2026-12-07T12:00:00Z",
+                f_token_source=iter(f"lm-{f_i:024x}" for f_i in range(100)).__next__,
+            )
+            f_ns_bad = json.loads(ManifestSerializer.serialize(f_ns_plan))
+            f_ns_bad["site"]["exclusive"] = True
+            with self.subTest(non_slurm=f_non_slurm):
+                with self.assertRaises(ManifestValidationError) as f_ctx:
+                    ManifestSerializer.deserialize(f_ns_bad)
+                self.assertIn(
+                    f"exclusive is only valid for Slurm sites, got scheduler: {f_ns_profile.scheduler.value!r}",
+                    str(f_ctx.exception),
+                )
 
     def testSchemaVersionValidation(self) -> None:
         """Assert fail-closed rejection of missing, non-1, non-integer, or float schema_version."""

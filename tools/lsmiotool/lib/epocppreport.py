@@ -50,7 +50,9 @@ outputs-<arm>/epocpp-report.csv, has a row per node count, combination and metri
   near 1 when the dumps take alike, large when some dumps stall. Best and Effective may
   come from different runs. All four columns are empty for a wall-time arm, and for a
   run whose per-dump rows do not match its summary's iteration count (one output block
-  per run, as the deck has).
+  per run, as the deck has). The rate columns cover only the runs with a matching
+  per-dump rate (Runs counts every run); a warning names a row where some but not all
+  runs have one.
 - PayloadBytes is what the runs must have written (a bandwidth arm's write summary; for
   a wall-time arm a lower bound from the archived deck: every particle's positions,
   momenta and id in every dump), DataBytes the fewest bytes a run left on disk (the
@@ -68,6 +70,7 @@ import os
 import re
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
+from lsmiotool.lib import log
 from lsmiotool.lib.benchmarks import EpocppAdapter
 
 ARM_REPORT_FILE = "epocpp-report.csv"
@@ -292,7 +295,13 @@ def _dataCheck(
 
 
 def armReportRows(f_arm_dir: str) -> List[List[str]]:
-    """The rows of an arm's epocpp-report.csv (without the header)."""
+    """The rows of an arm's epocpp-report.csv (without the header).
+
+    In a bandwidth row, Mean, Worst and Runs cover every run with a summary, while
+    Effective, EffectiveMean, EffectiveWorst (and so StallFactor) cover only the runs
+    with a matching per-dump rate; a warning names each row where some but not all runs
+    have one (with none, the rate columns are empty).
+    """
     f_arm = os.path.basename(os.path.normpath(f_arm_dir))[len("outputs-") :]
     f_bandwidth = f_arm.endswith("-bw")
     f_baseline = f_arm == BASELINE_ARM
@@ -333,6 +342,13 @@ def armReportRows(f_arm_dir: str) -> List[List[str]]:
                 f_eff = max(f_rates) if f_rates else None
                 f_eff_mean = math.fsum(f_rates) / len(f_rates) if f_rates else None
                 f_eff_worst = min(f_rates) if f_rates else None
+                if 0 < len(f_rates) < len(f_sums):
+                    log.Console.warning(
+                        f"epocpp report {f_arm} N={f_n} stripes/rf={f_rf} "
+                        f"block size={f_bs} {f_op}: Effective, EffectiveMean and "
+                        f"EffectiveWorst use {len(f_rates)} of {len(f_sums)} runs "
+                        "(per-dump rows missing or mismatched in the others)"
+                    )
                 f_rows.append(
                     f_common
                     + [

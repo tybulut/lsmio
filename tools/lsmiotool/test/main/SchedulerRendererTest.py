@@ -70,6 +70,7 @@ from lsmiotool.lib.scheduler import (
     SchedulerScriptError,
     SchedulerScriptRenderer,
     SlurmSchedulerAdapter,
+    SlurmScriptRenderer,
     SubmissionDispatchError,
     WorkerExecutableValidator,
     validateTimeout,
@@ -327,6 +328,40 @@ class SchedulerRendererTest(unittest.TestCase):
             f_dev_lines[-1],
             f"exec {self.m_worker_path} allocation {self.m_manifest_path} {self.m_point_id}",
         )
+
+    def testSlurmExclusiveDirectiveOnlyWhenProfileSetsIt(self) -> None:
+        """--exclusive follows --nodes when the profile's exclusive is True, and is
+        absent when it is False, not a bool, or not an attribute at all (stand-ins)."""
+
+        class Bare:
+            def __init__(self) -> None:
+                self.resources: dict[str, Any] = {}
+
+        def withExclusive(f_value: Any) -> Any:
+            f_profile = Bare()
+            f_profile.exclusive = f_value  # type: ignore[attr-defined]
+            return f_profile
+
+        def directives(f_profile: Any) -> list[str]:
+            return SlurmScriptRenderer.renderDirectives(
+                f_point=ScalePoint(f_tasks=4, f_ppn=1, f_nodes=4),
+                f_profile=f_profile,
+                f_job_name="lm-exclusive",
+                f_output_path="/tmp/out.txt",
+                f_error_path="/tmp/err.txt",
+            )
+
+        f_on = directives(withExclusive(True))
+        f_at = f_on.index("#SBATCH --nodes=4")
+        self.assertEqual(f_on[f_at + 1], "#SBATCH --exclusive")
+        self.assertEqual(f_on.count("#SBATCH --exclusive"), 1)
+
+        f_plain = directives(Bare())
+        self.assertNotIn("#SBATCH --exclusive", f_plain)
+        self.assertEqual([f_d for f_d in f_on if f_d != "#SBATCH --exclusive"], f_plain)
+        for f_value in (False, "true", 1):
+            with self.subTest(f_value=repr(f_value)):
+                self.assertEqual(directives(withExclusive(f_value)), f_plain)
 
     def testLibraryEnvironmentRenderedAfterModulesBeforeExec(self) -> None:
         """Job script exports LD_LIBRARY_PATH/ADIOS2_PLUGIN_PATH from install_prefix."""

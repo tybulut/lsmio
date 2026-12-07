@@ -463,6 +463,65 @@ class EpocppReportTest(EpocppArchiveFixture):
             ).write_effective
         )
 
+    def testRunsWithoutARateAreWarned(self) -> None:
+        # Run 2's write has no per-dump rows: Effective* use 1 of 2 runs, Runs counts 2
+        f_rated = _log(
+            5.0,
+            3 * 1024 * 1024,
+            (50.0, 50.0, 50.0, 3.0),
+            (40.0, 40.0, 40.0, 3.0),
+            {"iwrite": [(50.0, 1.0)] * 3, "iread": [(40.0, 1.0)] * 3},
+        )
+        f_unrated_write = _log(
+            5.0,
+            3 * 1024 * 1024,
+            (20.0, 20.0, 20.0, 3.0),
+            (30.0, 30.0, 30.0, 3.0),
+            {"iread": [(30.0, 1.0)] * 3},
+        )
+        f_arm = self._arm(
+            "epocpp-posix-bw",
+            "POSIX-BW",
+            {(2, 4, "1M"): [f_rated, f_unrated_write]},
+        )
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            f_write, f_read = _rows(epocppreport.writeArmReport(f_arm))
+        self.assertEqual(f_write["Runs"], "2")
+        self.assertEqual(
+            (f_write["Effective"], f_write["EffectiveMean"], f_write["EffectiveWorst"]),
+            ("50.00", "50.00", "50.00"),
+        )
+        self.assertEqual(f_read["EffectiveMean"], "35.00")
+        f_warn.assert_called_once_with(
+            "epocpp report epocpp-posix-bw N=2 stripes/rf=4 block size=1M write: "
+            "Effective, EffectiveMean and EffectiveWorst use 1 of 2 runs "
+            "(per-dump rows missing or mismatched in the others)"
+        )
+
+        # Every run with a rate: no warning
+        f_arm = self._arm(
+            "epocpp-native-bw",
+            "POSIX-BW",
+            {(2, 4, "1M"): [f_rated, f_rated]},
+        )
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            _rows(epocppreport.writeArmReport(f_arm))
+        f_warn.assert_not_called()
+
+        # No run with a rate: the rate columns are empty, no warning
+        f_unrated = _log(
+            5.0, 3 * 1024 * 1024, (20.0, 20.0, 20.0, 3.0), (30.0, 30.0, 30.0, 3.0)
+        )
+        f_arm = self._arm(
+            "epocpp-plugin-bw",
+            "POSIX-BW",
+            {(2, 4, "1M"): [f_unrated, f_unrated]},
+        )
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            f_write, _ = _rows(epocppreport.writeArmReport(f_arm))
+        self.assertEqual((f_write["Runs"], f_write["Effective"]), ("2", ""))
+        f_warn.assert_not_called()
+
     def testWallTimeRowsHaveNoRate(self) -> None:
         f_arm = self._arm("epocpp-posix", "POSIX", {(2, 4, "1M"): [_log(1.0)]})
         f_row = _rows(epocppreport.writeArmReport(f_arm))[0]

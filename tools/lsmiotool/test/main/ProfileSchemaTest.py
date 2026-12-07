@@ -182,7 +182,7 @@ class ProfileSchemaTest(unittest.TestCase):
         f_doc: ProfileDocument = ProfileLoader.load(self.m_env_json_path)
         self.assertEqual(f_doc.schema_version, 1)
 
-        f_expected_sites = {"DEV", "VIKING", "VIKING2", "ARCHER2", "ISAMBARD"}
+        f_expected_sites = {"DEV", "VIKING", "VIKING2", "ARCHER2", "CIRRUS", "ISAMBARD"}
         self.assertEqual(set(f_doc.profiles.keys()), f_expected_sites)
 
         # srun --mpi: only VIKING2 (its Open MPI 5 module sets SLURM_MPI_TYPE=none)
@@ -193,9 +193,17 @@ class ProfileSchemaTest(unittest.TestCase):
                 "VIKING": None,
                 "VIKING2": "pmix",
                 "ARCHER2": None,
+                "CIRRUS": None,
                 "ISAMBARD": None,
             },
         )
+        # lustre: false only on CIRRUS (/epccfs is VAST), written only when false
+        self.assertEqual(
+            {f_n for f_n in f_expected_sites if not f_doc.getProfile(f_n).lustre},
+            {"CIRRUS"},
+        )
+        self.assertIs(f_doc.getProfile("CIRRUS").toDict()["lustre"], False)
+        self.assertNotIn("lustre", f_doc.getProfile("ARCHER2").toDict())
         self.assertEqual(f_doc.getProfile("VIKING2").toDict()["srun_mpi"], "pmix")
         self.assertNotIn("srun_mpi", f_doc.getProfile("VIKING").toDict())
 
@@ -648,9 +656,90 @@ class ProfileSchemaTest(unittest.TestCase):
             ProfileLoader.load(f_path)
         self.assertEqual(str(f_ctx.exception), f_message)
 
+    def testLustreFlagMustBeBoolean(self) -> None:
+        """Optional 'lustre' is a boolean; absent means true."""
+        self._assertMutationRows(
+            [
+                (
+                    f_site,
+                    ("lustre",),
+                    f_value,
+                    f"Profile '{f_site}'.lustre must be a boolean, got: {f_value!r}",
+                )
+                for f_site, f_value in (
+                    ("CIRRUS", "false"),
+                    ("VIKING2", 0),
+                    ("DEV", None),
+                )
+            ]
+        )
+        f_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(f_tmp.cleanup)
+        f_path = os.path.join(f_tmp.name, "profile.json")
+        with open(f_path, "w", encoding="utf-8") as f_file:
+            json.dump(self._mutated("CIRRUS", ("lustre",), _DELETE), f_file)
+        self.assertTrue(ProfileLoader.load(f_path).getProfile("CIRRUS").lustre)
+
+    def testExclusiveFlagMustBeBooleanOnSlurmSites(self) -> None:
+        """Optional 'exclusive' is a boolean, true only on a Slurm site; absent means
+        false and is not written back."""
+        self._assertMutationRows(
+            [
+                (
+                    f_site,
+                    ("exclusive",),
+                    f_value,
+                    f"Profile '{f_site}'.exclusive must be a boolean, got: {f_value!r}",
+                )
+                for f_site, f_value in (
+                    ("CIRRUS", "yes"),
+                    ("VIKING2", 1),
+                    ("ARCHER2", None),
+                )
+            ]
+            + [
+                (
+                    f_site,
+                    ("exclusive",),
+                    True,
+                    (
+                        f"Profile '{f_site}'.exclusive is set but the scheduler is "
+                        f"{f_scheduler!r}"
+                    ),
+                )
+                for f_site, f_scheduler in (("ISAMBARD", "pbs"), ("DEV", "fake"))
+            ]
+        )
+
+        # The shipped document: CIRRUS only
+        f_doc = ProfileLoader.load(self.m_env_json_path)
+        for f_site, f_rec in f_doc.profiles.items():
+            with self.subTest(f_site=f_site):
+                self.assertIs(f_rec.exclusive, f_site == "CIRRUS")
+                self.assertEqual(
+                    f_rec.toDict().get("exclusive", "absent"),
+                    True if f_site == "CIRRUS" else "absent",
+                )
+
+        # true on another Slurm site loads; false on a PBS site is the default and loads
+        f_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(f_tmp.cleanup)
+        f_path = os.path.join(f_tmp.name, "profile.json")
+        f_mut = self._mutated("ARCHER2", ("exclusive",), True)
+        self._mutated("ISAMBARD", ("exclusive",), False, f_doc=f_mut)
+        self._mutated("CIRRUS", ("exclusive",), _DELETE, f_doc=f_mut)
+        with open(f_path, "w", encoding="utf-8") as f_file:
+            json.dump(f_mut, f_file)
+        f_loaded = ProfileLoader.load(f_path)
+        self.assertIs(f_loaded.getProfile("ARCHER2").exclusive, True)
+        self.assertIs(f_loaded.getProfile("ISAMBARD").exclusive, False)
+        self.assertIs(f_loaded.getProfile("CIRRUS").exclusive, False)
+        self.assertNotIn("exclusive", f_loaded.getProfile("CIRRUS").toDict())
+        self.assertNotIn("exclusive", f_loaded.getProfile("ISAMBARD").toDict())
+
     def _assertCanonicalStillLoads(self) -> None:
         """No cached or partial document leaks from a rejected load."""
-        self.assertEqual(len(ProfileLoader.load(self.m_env_json_path).profiles), 5)
+        self.assertEqual(len(ProfileLoader.load(self.m_env_json_path).profiles), 6)
 
     def _assertMutationRows(
         self, f_rows: Sequence[Tuple[str, Tuple[str, ...], Any, str]]
@@ -698,7 +787,8 @@ class ProfileSchemaTest(unittest.TestCase):
         )
         self.assertEqual(f_doc.schema_version, 1)
         self.assertEqual(
-            sorted(f_doc.profiles), ["ARCHER2", "DEV", "ISAMBARD", "VIKING", "VIKING2"]
+            sorted(f_doc.profiles),
+            ["ARCHER2", "CIRRUS", "DEV", "ISAMBARD", "VIKING", "VIKING2"],
         )
 
     def testProfilesMemberMustBeDictionary(self) -> None:

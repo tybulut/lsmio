@@ -181,6 +181,9 @@ Options:
                 An epocpp point gets 12 hours on the small deck, and on the large deck
                 12 hours at 8 and 16 nodes, 16 at 32, 20 at 48 and 36 at 64 (over 24
                 hours: QoS 'long' on ARCHER2), for the default 10 repeats.
+                On a non-Lustre site (e.g. cirrus), which runs 3 of the 6 combinations,
+                the per-run part and the epocpp hours are halved and rounded up; the
+                2-hour base stays.
   --repeats <n> Runs of each epocpp arm per combination (default 10); the reports take
                 the Max() of bandwidth and the Min() of EPOCpp's Runtime over them.
   --nodes <list> Only these node counts of the scale, comma-separated (e.g. 32 or
@@ -875,11 +878,7 @@ class RunCliParser:
         # --nodes picks points of a backends run's scale (lsmio backends, the ior
         # scaling runs parsed as backends, epocpp backends) or of the variants scale
         # (every benchmark)
-        if (
-            f_nodes is not None
-            and f_scale != "variants"
-            and f_mode != "backends"
-        ):
+        if f_nodes is not None and f_scale != "variants" and f_mode != "backends":
             raise RunCliParseError(
                 "--nodes is supported only for 'lsmio backends', 'ior <scale>', "
                 "'epocpp backends' and '<benchmark> variants'."

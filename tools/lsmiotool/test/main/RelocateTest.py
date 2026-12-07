@@ -195,6 +195,31 @@ class RelocateTest(unittest.TestCase):
             f_new,
         )
 
+    def testCirrusRelocatesToItsOwnWorkRoot(self) -> None:
+        """CIRRUS relocates under CIRRUS_WORK_ROOT/tools; ARCHER2_WORK_ROOT is not used."""
+        f_cirrus_work = os.path.join(self.m_temp, "epccfs", "alice")
+        os.makedirs(f_cirrus_work)
+        f_env = dict(self.m_env, CIRRUS_WORK_ROOT=f_cirrus_work)
+        f_cirrus = EnvironmentResolver.resolveProfile(
+            "CIRRUS", f_user="alice", f_home=self.m_home
+        )
+        f_runner = _RecordingRunner()
+        f_new = relocateForSite(f_cirrus, self.m_src_worker, f_env, f_runner)
+        f_tools = os.path.join(f_cirrus_work, "tools")
+        self.assertEqual(f_new, os.path.join(f_tools, "lsmiotool", "lsmiotool-worker"))
+        self.assertEqual(
+            f_runner.m_calls,
+            [buildRsyncArgv(self.m_pkg, os.path.join(f_tools, "lsmiotool"))],
+        )
+        self.assertTrue(os.access(f_new, os.X_OK))
+
+        # A work root under a home prefix names the CIRRUS variable
+        f_bad_env = dict(f_env, CIRRUS_WORK_ROOT=os.path.join(self.m_temp, "home", "w"))
+        with self.assertRaises(RelocationError) as f_ctx:
+            relocateForSite("cirrus", self.m_src_worker, f_bad_env, _RecordingRunner())
+        self.assertIn("set CIRRUS_WORK_ROOT", str(f_ctx.exception))
+        self.assertIn("/epccfs/e281/e281", str(f_ctx.exception))
+
     @unittest.skipIf(shutil.which("rsync") is None, "rsync not available")
     def testSourceLayoutWithRealRsyncDeletesStaleAndExcludesLogs(self) -> None:
         """Default runner: rsync --delete removes stale files and skips *.log/*.err like bmtool."""

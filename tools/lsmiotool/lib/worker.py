@@ -1555,7 +1555,7 @@ class Launcher:
 
             # Profile name check fallback
             if not f_partition and hasattr(f_resolved_profile, "name"):
-                if str(f_resolved_profile.name).upper() == "ARCHER2":
+                if str(f_resolved_profile.name).upper() in ("ARCHER2", "CIRRUS"):
                     f_partition = "standard"
 
         return f_scheduler, f_partition
@@ -2394,7 +2394,18 @@ class AllocationController:
         # remaining ones still run; the first failure code is returned at the end.
         f_failed_rc = 0
         f_prev_data_dir: Optional[str] = None
-        for f_combo_idx, (f_stripe, f_block) in enumerate(STANDARD_COMBINATION_TUPLES):
+        # The planned matrix (fewer combinations off Lustre), else the standard one
+        f_matrix = (
+            tuple(
+                (f_c.stripe_count, f_c.block_size)
+                for f_c in (getattr(f_manifest, "combinations", None) or ())
+                if hasattr(f_c, "stripe_count") and hasattr(f_c, "block_size")
+            )
+            or STANDARD_COMBINATION_TUPLES
+        )
+        # No lfs setstripe when the benchmark roots are not Lustre (profile lustre: false)
+        f_lustre = getattr(f_manifest.site, "lustre", True) is not False
+        for f_combo_idx, (f_stripe, f_block) in enumerate(f_matrix):
             f_combo_name = f"c{f_stripe}_b{f_block}"
 
             # Let the file system settle, then free the previous combination's data so
@@ -2434,13 +2445,14 @@ class AllocationController:
 
             # Stripe configuration
             try:
-                LustreConfigurator.configure(
-                    f_profile=f_manifest.site,
-                    f_combination=(f_stripe, f_block),
-                    f_target_dir=f_data_dir,
-                    f_runner=f_runner,
-                    f_storage_class=f_storage_str,
-                )
+                if f_lustre:
+                    LustreConfigurator.configure(
+                        f_profile=f_manifest.site,
+                        f_combination=(f_stripe, f_block),
+                        f_target_dir=f_data_dir,
+                        f_runner=f_runner,
+                        f_storage_class=f_storage_str,
+                    )
             except Exception as f_stripe_err:
                 try:
                     f_store.recordControllerResult(

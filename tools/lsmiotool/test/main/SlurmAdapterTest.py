@@ -1044,6 +1044,51 @@ class SlurmAdapterTest(unittest.TestCase):
             f_adapter.queryJobState("123456"), (SchedulerJobState.UNKNOWN, None)
         )
 
+    def testGoldenCirrusScriptAsksForExclusiveNodes(self) -> None:
+        """Cirrus rejects --nodes without --exclusive: the golden script has it right
+        after --nodes, then the Archer2-like standard partition/QoS with no --mem."""
+        f_cirrus = EnvironmentResolver.resolveProfile(
+            "CIRRUS", f_user="testuser", f_home="/tmp"
+        )
+        f_script = SlurmScriptRenderer.render(
+            f_point=self.m_small_point,
+            f_profile=f_cirrus,
+            f_worker_executable=self.m_worker_path,
+            f_manifest_path=self.m_manifest_path,
+            f_job_name=self.m_job_name,
+            f_output_path=self.m_output_path,
+            f_error_path=self.m_error_path,
+            f_account=self.m_account,
+            f_mail_user=self.m_mail_user,
+            f_mail_mode=SlurmMailMode.END_FAIL,
+        )
+        f_lines = [f_l.strip() for f_l in f_script.splitlines() if f_l.strip()]
+        self.assertEqual(
+            f_lines[:18],
+            [
+                "#!/bin/bash",
+                f"#SBATCH --job-name={self.m_job_name}",
+                "#SBATCH --ntasks=8",
+                "#SBATCH --nodes=8",
+                "#SBATCH --exclusive",
+                "#SBATCH --ntasks-per-node=1",
+                "#SBATCH --ntasks-per-socket=1",
+                "#SBATCH --cpus-per-task=1",
+                "#SBATCH --distribution=cyclic:cyclic",
+                "#SBATCH --time=04:00:00",
+                f"#SBATCH --account={self.m_account}",
+                f"#SBATCH --mail-user={self.m_mail_user}",
+                "#SBATCH --mail-type=END,FAIL",
+                "#SBATCH --partition=standard",
+                "#SBATCH --qos=standard",
+                f"#SBATCH --output={self.m_output_path}",
+                f"#SBATCH --error={self.m_error_path}",
+                "set -euo pipefail",
+            ],
+        )
+        self.assertFalse(any("--mem=" in f_l for f_l in f_lines))
+        self.assertEqual(f_lines.count("#SBATCH --exclusive"), 1)
+
     def testGoldenVikingViking2Archer2ScriptsUseEndFail(self) -> None:
         """Validates golden scripts across Viking, Viking2, and Archer2 with strict directive order and END,FAIL."""
         # 1. Golden Viking Script (small shape: ppn=1, nodes=8, tasks=8)
@@ -1152,6 +1197,10 @@ class SlurmAdapterTest(unittest.TestCase):
         self.assertEqual(f_lines_archer2[14], f"#SBATCH --output={self.m_output_path}")
         self.assertEqual(f_lines_archer2[15], f"#SBATCH --error={self.m_error_path}")
         self.assertEqual(f_lines_archer2[16], "set -euo pipefail")
+
+        # None of these sites asks for whole nodes
+        for f_lines in (f_lines_viking, f_lines_viking2, f_lines_archer2):
+            self.assertFalse(any(f_l == "#SBATCH --exclusive" for f_l in f_lines))
 
         # 3b. Archer2 with explicit f_qos="long" or point.qos="long"
         f_script_archer2_long = SlurmScriptRenderer.render(
