@@ -144,6 +144,7 @@ class AllocationControllerTest(unittest.TestCase):
         f_setup: Optional[str] = None,
         f_ssd: bool = False,
         f_run_id: str = "test-run-001",
+        f_profile: Optional[SiteProfile] = None,
     ) -> Tuple[ManifestDocument, str, ArtifactLayout]:
         """Helper to create a valid RunPlan, write manifest.json to disk, and return layout."""
         f_req = RunRequest(
@@ -166,7 +167,7 @@ class AllocationControllerTest(unittest.TestCase):
 
         f_plan = RunPlanner.createPlan(
             f_request=f_req,
-            f_profile=self.m_dev_profile,
+            f_profile=f_profile or self.m_dev_profile,
             f_run_id_source=lambda: f_run_id,
             f_clock=lambda: "2026-08-20T12:00:00Z",
             f_token_source=token_gen,
@@ -226,6 +227,62 @@ class AllocationControllerTest(unittest.TestCase):
                 self.assertIsNotNone(f_res)
                 self.assertEqual(f_res.payload["status"], "success")
                 self.assertEqual(f_res.payload["exit_code"], 0)
+
+    def testNonLustreSiteSkipsStripingAndRunsStripeFourOnly(self) -> None:
+        """lustre: false plans only the 4-stripe combinations, keeps the flag in the
+        manifest, and runs them without lfs setstripe."""
+        f_dev = self.m_dev_profile
+        f_non_lustre = SiteProfile(
+            f_name=f_dev.name,
+            f_scheduler=f_dev.scheduler,
+            f_launcher=f_dev.launcher,
+            f_certification=f_dev.certification,
+            f_test_only=f_dev.test_only,
+            f_benchmark_roots=f_dev.benchmark_roots,
+            f_install_prefix=f_dev.install_prefix,
+            f_executables=f_dev.executables,
+            f_modules=f_dev.modules,
+            f_resources=f_dev.resources,
+            f_rank_identity=f_dev.rank_identity,
+            f_cancellation=f_dev.cancellation,
+            f_lustre_pools=f_dev.lustre_pools,
+            f_lustre=False,
+        )
+        f_doc, f_manifest_path, f_layout = self._createManifest(
+            f_target="ior", f_scale="local", f_profile=f_non_lustre
+        )
+        f_expected = ((4, "1M"), (4, "64K"), (4, "8M"))
+        self.assertFalse(f_doc.site.lustre)
+        self.assertEqual(
+            tuple((f_c.stripe_count, f_c.block_size) for f_c in f_doc.combinations),
+            f_expected,
+        )
+
+        f_runner = MockProcessRunner()
+        f_status = AllocationController.run(
+            f_manifest_path=f_manifest_path,
+            f_point_id="00-tasks-1",
+            f_runner=f_runner,
+            f_layout=f_layout,
+        )
+        self.assertEqual(f_status, 0)
+        self.assertEqual(
+            [f_argv for f_argv, _ in f_runner.m_invocations if f_argv[:1] == ["lfs"]],
+            [],
+        )
+        f_evidence_store = EvidenceStore(f_layout, f_plan=f_doc.toRunPlan())
+        f_sp = f_doc.scale_points[0]
+        for f_stripe, f_block in f_expected:
+            f_res = f_evidence_store.readControllerResult(
+                f_sp, f"c{f_stripe}_b{f_block}", f_ordinal=0
+            )
+            self.assertEqual(f_res.payload["status"], "success")
+        for f_block in ("1M", "64K", "8M"):
+            self.assertFalse(
+                os.path.exists(
+                    f_layout.pointControllerResultPath(f_sp, f"c16_b{f_block}", 0)
+                )
+            )
 
     def testEveryStageAndPositionContinues(self) -> None:
         """Tests a failure at each stage (stripe, stage assets, launch) is recorded and later combinations still run (bmtool run_matrix_workload)."""

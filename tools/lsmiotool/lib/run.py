@@ -1499,6 +1499,21 @@ class RunPlanner:
     # Deprecated spelling retained so older manifests and scripts keep working
     SCALE_ALIASES: Dict[str, str] = {"baseline": "variants"}
 
+    # Stripe count kept on sites whose benchmark roots are not Lustre (profile lustre:
+    # false), where a stripe count has no effect
+    NON_LUSTRE_STRIPE_COUNT = 4
+
+    @classmethod
+    def combinationsFor(cls, f_profile: Any) -> Tuple[Combination, ...]:
+        """ORDERED_COMBINATIONS, or only its NON_LUSTRE_STRIPE_COUNT ones off Lustre."""
+        if getattr(f_profile, "lustre", True):
+            return cls.ORDERED_COMBINATIONS
+        return tuple(
+            f_c
+            for f_c in cls.ORDERED_COMBINATIONS
+            if f_c.stripe_count == cls.NON_LUSTRE_STRIPE_COUNT
+        )
+
     SCALE_MATRICES: Dict[str, Tuple[ScalePoint, ...]] = {
         "local": (ScalePoint(f_tasks=1, f_ppn=1, f_nodes=1),),
         "bake": (
@@ -2019,7 +2034,7 @@ class RunPlanner:
             f_request=f_normalized_request,
             f_profile=f_profile,
             f_scale_points=f_scale_points,
-            f_combinations=cls.ORDERED_COMBINATIONS,
+            f_combinations=cls.combinationsFor(f_profile),
             f_scheduled_points=tuple(f_scheduled_points),
             f_tokens=tuple(f_tokens),
             f_manifest_timestamp=f_manifest_timestamp,
@@ -2319,8 +2334,9 @@ class ManifestSerializer:
         "cancellation",
         "lustre_pools",
     }
-    # srun_mpi: srun --mpi type, written only when the site profile sets it
-    OPTIONAL_SITE_KEYS: Set[str] = {"srun_mpi"}
+    # srun_mpi: srun --mpi type, written only when the site profile sets it; lustre:
+    # written only when false
+    OPTIONAL_SITE_KEYS: Set[str] = {"srun_mpi", "lustre"}
     REQUIRED_BENCHMARK_ROOT_KEYS: Set[str] = {"hdd", "ssd"}
     REQUIRED_LUSTRE_POOL_KEYS: Set[str] = {"hdd", "ssd"}
     REQUIRED_RESOURCE_SHAPES: Set[str] = {"small", "large"}
@@ -2894,6 +2910,13 @@ class ManifestSerializer:
                     f"site.lustre_pools.{f_lp_name} must be string or null, got: {f_lp_val!r}"
                 )
 
+        # Validate lustre (optional, written only when false)
+        f_site_lustre = f_site_raw.get("lustre", True)
+        if not isinstance(f_site_lustre, bool):
+            raise ManifestValidationError(
+                f"site.lustre must be a boolean, got: {f_site_lustre!r}"
+            )
+
         # Validate executables
         f_ex_raw = f_site_raw["executables"]
         if not isinstance(f_ex_raw, dict):
@@ -3066,6 +3089,7 @@ class ManifestSerializer:
                 f_rank_identity=f_rank_identity,
                 f_cancellation=f_cancellation,
                 f_lustre_pools=f_l_pools,
+                f_lustre=f_site_lustre,
             )
         except Exception as f_err:
             raise ManifestValidationError(f"Invalid site profile: {f_err}")
@@ -4220,6 +4244,7 @@ class RunOrchestrator:
             f_rank_identity=f_profile.rank_identity,
             f_cancellation=f_profile.cancellation,
             f_lustre_pools=f_profile.lustre_pools,
+            f_lustre=f_profile.lustre,
         )
 
     @staticmethod
@@ -5547,8 +5572,8 @@ class RunOrchestrator:
                     f_profile.install_prefix, "bin", "lsmiotool-worker"
                 )
 
-            # ARCHER2 compute nodes cannot read /home: run a copy from the work file
-            # system instead, like bmtool's relocation
+            # ARCHER2 and Cirrus compute nodes cannot read /home: run a copy from the
+            # work file system instead, like bmtool's relocation
             from lsmiotool.lib.relocate import RelocationError, relocateForSite
 
             try:

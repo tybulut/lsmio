@@ -285,10 +285,12 @@ Environment configurations are loaded from `RUN_PROFILES` in `etc/environments.j
   - `viking`: Slurm scheduler (`srun` launcher, `END,FAIL` mail, computed walltime)
   - `viking2`: Slurm scheduler (`srun --mpi=pmix` launcher, `END,FAIL` mail, pool configuration); the profile's optional `srun_mpi` key sets `--mpi` because its Open MPI 5 module sets `SLURM_MPI_TYPE=none`, which leaves ranks without PMIx
   - `archer2`: Slurm scheduler (`srun` launcher, `standard` partition/QoS)
+  - `cirrus`: Slurm scheduler (`srun` launcher, `standard` partition/QoS); benchmark roots and install prefix on `/epccfs/e281/e281/<user>` (VAST, not Lustre: the profile sets `"lustre": false`). Detected from the `cirrus` group word (e.g. `cirrus-ex-login`) or a `cirrus` hostname, or `LSMIO_ENV=CIRRUS`
   - `isambard`: PBS scheduler (`aprun` launcher, `abe` mail, fixed 6-hour walltime per run: a job running several arms, e.g. `backends`, `run ior` setups or a baseline with its variants, gets 6 hours per arm, capped at 48 hours. The job is sized for every arm of the request, also when `--resume` skips some)
   - `dev`: Fake scheduler & launcher (test-only profile)
+- **Non-Lustre sites**: the optional profile key `lustre` (absent means `true`) set to `false` marks benchmark roots that are not Lustre. Runs then skip `lfs setstripe` and plan only the 4-stripe combinations (`c4_b1M`, `c4_b64K`, `c4_b8M`), since a stripe count has no effect; the manifest's `site` records `"lustre": false` (the key is written only when false).
 - **Certification status**: All production profiles are in `configured` state (pending opt-in live site certification). No external live certification is claimed.
-- **Slurm Credentials**: Slurm profiles (`viking`, `viking2`, `archer2`) require valid `SB_ACCOUNT` and `SB_EMAIL` in the environment (`os.environ`), validated prior to run mutation. PBS (`isambard`) and DEV (`dev`) do not require or render Slurm credentials. Credentials are not stored in the immutable `manifest.json`.
+- **Slurm Credentials**: Slurm profiles (`viking`, `viking2`, `archer2`, `cirrus`) require valid `SB_ACCOUNT` and `SB_EMAIL` in the environment (`os.environ`), validated prior to run mutation. PBS (`isambard`) and DEV (`dev`) do not require or render Slurm credentials. Credentials are not stored in the immutable `manifest.json`.
 
 ---
 
@@ -316,13 +318,15 @@ Before allocating a run root or interacting with the scheduler:
 - Directives use node count per select chunk.
 - No Slurm `#SBATCH` directives, accounts, or email credentials are required or rendered for PBS jobs.
 
-#### Slurm Directives (Viking, Viking2, Archer2 Profiles):
+#### Slurm Directives (Viking, Viking2, Archer2, Cirrus Profiles):
 - Computed walltime directive: `#SBATCH --time=...` (scaled with task count)
 - Typed mail mode directive: `#SBATCH --mail-type=END,FAIL`
 - Task distribution directive: `#SBATCH --distribution=cyclic:cyclic`
 - Viking / Viking2 memory directive: `#SBATCH --mem=16gb`
 - Archer2 partition & QoS directives: `#SBATCH -p standard`, dynamic `#SBATCH --qos=standard` (walltime $\le 24\text{h}$) or `#SBATCH --qos=long` (walltime $> 24\text{h}$, up to $96\text{h}$, $\le 64$ nodes, 16 queued job limit) (no memory directive).
 - Archer2 `/work` filesystem & symlink rules: On ARCHER2, compute nodes cannot mount `/home`. Binaries install to `$ARCHER2_WORK_ROOT/usr` (via the `~/src/usr -> /work/...` symlink). When the worker the job script will exec lives under `/home` (or any `BM_HOME_PREFIXES` entry), `lsmiotool run` mirrors the worker tree (the Python package, the profile file and the assets) to `$ARCHER2_WORK_ROOT/tools/lsmiotool` (using `rsync -a --delete`, `lib/relocate.py`) and the job script runs the relocated worker, to guarantee compute node accessibility.
+- Cirrus partition & QoS directives: `#SBATCH -p standard`, `#SBATCH --qos=standard` (no memory directive).
+- Cirrus `/epccfs` rules: compute nodes cannot read `/home` either. Binaries install to `$CIRRUS_WORK_ROOT/usr` (default `/epccfs/e281/e281/$USER`), and the worker tree is relocated to `$CIRRUS_WORK_ROOT/tools/lsmiotool` as on ARCHER2. The modules start with `craype-network-ofi` because `PrgEnv-gnu` loads `cray-mpich`, which needs it after `module purge`.
 - Standard directives for job name, ntasks, nodes, ntasks-per-node, output, error, account, and mail-user.
 
 ---

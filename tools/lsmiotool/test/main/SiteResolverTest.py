@@ -52,6 +52,7 @@ from lsmiotool.lib.site import (
     StorageClass,
     findAdiosPluginLibrary,
     resolveArcher2WorkRoot,
+    resolveWorkRoot,
 )
 
 
@@ -690,6 +691,81 @@ class SiteResolverTest(unittest.TestCase):
             resolveArcher2WorkRoot({"ARCHER2_WORK_ROOT": "/work/a\nb"})
         with self.assertRaises(SiteResolutionError):
             resolveArcher2WorkRoot({"USER": "../evil"})
+
+    def testResolveCirrusWorkRootAndDetection(self) -> None:
+        """CIRRUS: /epccfs/e281/e281/$USER work root, CIRRUS_WORK_ROOT override, detection."""
+        self.assertEqual(
+            resolveWorkRoot("CIRRUS", {"USER": "alice"}), "/epccfs/e281/e281/alice"
+        )
+        self.assertEqual(
+            resolveWorkRoot(
+                "CIRRUS",
+                {"USER": "alice", "CIRRUS_WORK_ROOT": "/epccfs/x/y/alice/"},
+            ),
+            "/epccfs/x/y/alice",
+        )
+        # The ARCHER2 override does not leak into CIRRUS
+        self.assertEqual(
+            resolveWorkRoot("CIRRUS", {"USER": "alice", "ARCHER2_WORK_ROOT": "/w"}),
+            "/epccfs/e281/e281/alice",
+        )
+        with self.assertRaises(SiteResolutionError) as f_ctx:
+            resolveWorkRoot("CIRRUS", {"CIRRUS_WORK_ROOT": "rel"})
+        self.assertEqual(
+            str(f_ctx.exception), "CIRRUS_WORK_ROOT must be an absolute path, got: 'rel'"
+        )
+        with self.assertRaises(SiteResolutionError):
+            resolveWorkRoot("VIKING2", {"USER": "alice"})
+
+        # Login and compute nodes: user group cirrus-ex-login; hostname fallback
+        for f_host in ("login03", "cs-n0123"):
+            self.assertEqual(
+                EnvironmentResolver.detect(
+                    f_hostname=f_host, f_groups=["e281", "cirrus-ex-login"], f_env={}
+                ),
+                "CIRRUS",
+            )
+        self.assertEqual(
+            EnvironmentResolver.detect(f_hostname="login.cirrus.ac.uk", f_env={}),
+            "CIRRUS",
+        )
+        # Not a word match; archer2 still wins first
+        self.assertEqual(
+            EnvironmentResolver.detect(
+                f_hostname="login03", f_groups=["cirrusx"], f_env={}, f_test_mode=True
+            ),
+            "DEV",
+        )
+        self.assertEqual(
+            EnvironmentResolver.detect(
+                f_hostname="ln01", f_groups=["archer2", "cirrus"], f_env={}
+            ),
+            "ARCHER2",
+        )
+        self.assertEqual(
+            EnvironmentResolver.detect(f_env={"LSMIO_ENV": "cirrus"}), "CIRRUS"
+        )
+
+        # Resolved profile: /epccfs roots and prefix, not Lustre, survives toDict
+        f_cirrus = EnvironmentResolver.resolveProfile(
+            "CIRRUS", f_user="alice", f_home="/home/e281/e281/alice"
+        )
+        self.assertEqual(
+            f_cirrus.benchmark_roots,
+            {
+                "hdd": "/epccfs/e281/e281/alice/benchmark",
+                "ssd": "/epccfs/e281/e281/alice/benchmark",
+            },
+        )
+        self.assertEqual(f_cirrus.install_prefix, "/epccfs/e281/e281/alice/usr")
+        self.assertFalse(f_cirrus.lustre)
+        self.assertIs(f_cirrus.toDict()["lustre"], False)
+        self.assertEqual(f_cirrus.getResourcePolicy("small").partition, "standard")
+        self.assertTrue(
+            EnvironmentResolver.resolveProfile(
+                "VIKING2", f_user="alice", f_home="/home/alice"
+            ).lustre
+        )
 
     def testFindAdiosPluginLibrary(self) -> None:
         """findAdiosPluginLibrary finds liblsmio_adios.so/.dylib under <prefix>/lib or returns None."""

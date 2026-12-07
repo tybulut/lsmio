@@ -64,6 +64,7 @@ class ProfileRecord:
         "m_cancellation",
         "m_lustre_pools",
         "m_srun_mpi",
+        "m_lustre",
         "_frozen",
     )
 
@@ -83,6 +84,7 @@ class ProfileRecord:
         f_cancellation: Dict[str, int],
         f_lustre_pools: Dict[str, Optional[str]],
         f_srun_mpi: Optional[str] = None,
+        f_lustre: bool = True,
     ) -> None:
         super().__setattr__("m_name", f_name)
         super().__setattr__("m_scheduler", f_scheduler)
@@ -98,6 +100,7 @@ class ProfileRecord:
         super().__setattr__("m_cancellation", dict(copy.deepcopy(f_cancellation)))
         super().__setattr__("m_lustre_pools", dict(copy.deepcopy(f_lustre_pools)))
         super().__setattr__("m_srun_mpi", f_srun_mpi)
+        super().__setattr__("m_lustre", f_lustre)
         super().__setattr__("_frozen", True)
 
     def __setattr__(self, f_key: str, f_value: Any) -> None:
@@ -168,8 +171,13 @@ class ProfileRecord:
     def srun_mpi(self) -> Optional[str]:
         return self.m_srun_mpi
 
+    @property
+    def lustre(self) -> bool:
+        return self.m_lustre
+
     def toDict(self) -> Dict[str, Any]:
-        """Convert record to canonical dictionary structure (srun_mpi only when set)."""
+        """Convert record to canonical dictionary structure (srun_mpi only when set,
+        lustre only when false)."""
         f_out: Dict[str, Any] = {
             "scheduler": self.m_scheduler,
             "launcher": self.m_launcher,
@@ -186,6 +194,8 @@ class ProfileRecord:
         }
         if self.m_srun_mpi is not None:
             f_out["srun_mpi"] = self.m_srun_mpi
+        if not self.m_lustre:
+            f_out["lustre"] = False
         return f_out
 
 
@@ -245,7 +255,14 @@ class ProfileLoader:
     """Loader and validator for RUN_PROFILES schema-version-1 document."""
 
     _REQUIRED_DOCUMENT_KEYS: Set[str] = {"schema_version", "profiles"}
-    _REQUIRED_SITES: Set[str] = {"DEV", "VIKING", "VIKING2", "ARCHER2", "ISAMBARD"}
+    _REQUIRED_SITES: Set[str] = {
+        "DEV",
+        "VIKING",
+        "VIKING2",
+        "ARCHER2",
+        "CIRRUS",
+        "ISAMBARD",
+    }
     _REQUIRED_PROFILE_KEYS: Set[str] = {
         "scheduler",
         "launcher",
@@ -261,8 +278,10 @@ class ProfileLoader:
         "lustre_pools",
     }
     # srun_mpi: the srun --mpi plugin type (e.g. "pmix"), which overrides a module's
-    # SLURM_MPI_TYPE; absent or null leaves srun to the environment and the cluster default
-    _OPTIONAL_PROFILE_KEYS: Set[str] = {"srun_mpi"}
+    # SLURM_MPI_TYPE; absent or null leaves srun to the environment and the cluster default.
+    # lustre: false when the benchmark roots are not Lustre (no lfs setstripe, one stripe
+    # count); absent means true
+    _OPTIONAL_PROFILE_KEYS: Set[str] = {"srun_mpi", "lustre"}
     _REQUIRED_ROOT_KEYS: Set[str] = {"hdd", "ssd"}
     _REQUIRED_EXECUTABLE_KEYS: Set[str] = {
         "ior",
@@ -432,6 +451,13 @@ class ProfileLoader:
                     f"Profile '{f_site_name}'.srun_mpi must be an srun --mpi type such as "
                     f"'pmix', got: {f_srun_mpi!r}"
                 )
+
+        # lustre (optional, default true)
+        f_lustre = f_site_dict.get("lustre", True)
+        if not isinstance(f_lustre, bool):
+            raise ProfileSchemaError(
+                f"Profile '{f_site_name}'.lustre must be a boolean, got: {f_lustre!r}"
+            )
 
         # certification
         f_certification = f_site_dict["certification"]
@@ -621,4 +647,5 @@ class ProfileLoader:
             f_cancellation=f_cancellation,
             f_lustre_pools=f_lustre_pools,
             f_srun_mpi=f_srun_mpi,
+            f_lustre=f_lustre,
         )

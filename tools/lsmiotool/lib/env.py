@@ -38,7 +38,7 @@ from enum import Enum
 from typing import Dict, List, Any, Optional
 from lsmiotool.lib.compat import TypedDict, Final
 from lsmiotool.lib.log import Console
-from lsmiotool.lib.site import EnvironmentResolver, resolveArcher2WorkRoot
+from lsmiotool.lib.site import EnvironmentResolver, WORK_ROOT_PARENTS, resolveWorkRoot
 
 
 class HpcEnv(Enum):
@@ -48,6 +48,7 @@ class HpcEnv(Enum):
     VIKING2 = "VIKING2"
     VIKING = "VIKING"
     ARCHER2 = "ARCHER2"
+    CIRRUS = "CIRRUS"
     DEV = "DEV"
 
 
@@ -106,6 +107,8 @@ if lsmio_env is not None:
         HPC_ENV: HpcEnv = HpcEnv.VIKING
     elif lsmio_env == "ARCHER2":
         HPC_ENV: HpcEnv = HpcEnv.ARCHER2
+    elif lsmio_env == "CIRRUS":
+        HPC_ENV: HpcEnv = HpcEnv.CIRRUS
     elif lsmio_env == "DEV":
         HPC_ENV: HpcEnv = HpcEnv.DEV
     else:
@@ -114,7 +117,7 @@ if lsmio_env is not None:
         exit(1)
 else:
     # Hostname/group detection shared with the run path (site.py): first match in bmtool's
-    # order viking, viking2, archer2 (groups), isambard; unknown hosts fall back to DEV.
+    # order viking, viking2, archer2, cirrus (groups), isambard; unknown hosts fall back to DEV.
     HOSTNAME: Final[str] = platform.node()
     HPC_ENV: HpcEnv = HpcEnv(
         EnvironmentResolver.detect(f_hostname=HOSTNAME, f_env={}, f_test_mode=True)
@@ -175,9 +178,9 @@ if HPC_ENV.value not in _env_configs:
 
 # Benchmark Environment
 DATE_STAMP: Final[str] = datetime.today().strftime("%Y-%m-%d")
-if HPC_ENV == HpcEnv.ARCHER2:
-    # bmtool vars.in.sh: PROJECT_DIR=$ARCHER2_WORK_ROOT/usr (compute nodes cannot read /home)
-    _PROJECT_PREFIX: str = os.path.join(resolveArcher2WorkRoot(os.environ), "usr")
+if HPC_ENV.value in WORK_ROOT_PARENTS:
+    # bmtool vars.in.sh: PROJECT_DIR=$<SITE>_WORK_ROOT/usr (compute nodes cannot read /home)
+    _PROJECT_PREFIX: str = os.path.join(resolveWorkRoot(HPC_ENV.value, os.environ), "usr")
 else:
     _PROJECT_PREFIX = os.path.join(HOME, *_REL_PROJECT_PREFIX)
 PROJECT_DIR: Final[str] = _PROJECT_PREFIX
