@@ -878,11 +878,7 @@ class RunCliParser:
         # --nodes picks points of a backends run's scale (lsmio backends, the ior
         # scaling runs parsed as backends, epocpp backends) or of the variants scale
         # (every benchmark)
-        if (
-            f_nodes is not None
-            and f_scale != "variants"
-            and f_mode != "backends"
-        ):
+        if f_nodes is not None and f_scale != "variants" and f_mode != "backends":
             raise RunCliParseError(
                 "--nodes is supported only for 'lsmio backends', 'ior <scale>', "
                 "'epocpp backends' and '<benchmark> variants'."

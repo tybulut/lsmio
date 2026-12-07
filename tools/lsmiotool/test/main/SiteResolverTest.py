@@ -840,6 +840,34 @@ class SiteResolverTest(unittest.TestCase):
                     f"exclusive must be a boolean, got: {f_bad!r}",
                 )
 
+        # Non-Slurm schedulers reject exclusive=True (parity with ProfileLoader)
+        for f_non_slurm_site in ("ISAMBARD", "DEV"):
+            f_other = EnvironmentResolver.resolveProfile(
+                f_non_slurm_site, f_user="alice", f_home="/home/alice"
+            )
+            with self.subTest(site=f_non_slurm_site):
+                with self.assertRaises(SiteResolutionError) as f_ctx:
+                    SiteProfile(
+                        f_name=f_other.name,
+                        f_scheduler=f_other.scheduler,
+                        f_launcher=f_other.launcher,
+                        f_certification=f_other.certification,
+                        f_test_only=f_other.test_only,
+                        f_benchmark_roots=f_other.benchmark_roots,
+                        f_install_prefix=f_other.install_prefix,
+                        f_executables=f_other.executables,
+                        f_modules=f_other.modules,
+                        f_resources=f_other.resources,
+                        f_rank_identity=f_other.rank_identity,
+                        f_cancellation=f_other.cancellation,
+                        f_lustre_pools=f_other.lustre_pools,
+                        f_exclusive=True,
+                    )
+                self.assertEqual(
+                    str(f_ctx.exception),
+                    f"exclusive is only valid for Slurm sites, got scheduler: {f_other.scheduler.value!r}",
+                )
+
     def testSiteProfileRegistryAndResolutionErrorPaths(self) -> None:
         """The registry's accessors, and every rejection resolveProfile, the template
         expansion and SiteProfile make, with their exact messages."""

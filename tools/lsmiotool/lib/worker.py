@@ -1555,7 +1555,7 @@ class Launcher:
 
             # Profile name check fallback
             if not f_partition and hasattr(f_resolved_profile, "name"):
-                if str(f_resolved_profile.name).upper() == "ARCHER2":
+                if str(f_resolved_profile.name).upper() in ("ARCHER2", "CIRRUS"):
                     f_partition = "standard"
 
         return f_scheduler, f_partition

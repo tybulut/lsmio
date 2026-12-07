@@ -779,6 +779,10 @@ class SiteProfile:
             raise SiteResolutionError(
                 f"exclusive must be a boolean, got: {f_exclusive!r}"
             )
+        if f_exclusive and f_scheduler != SchedulerKind.SLURM:
+            raise SiteResolutionError(
+                f"exclusive is only valid for Slurm sites, got scheduler: {f_scheduler.value!r}"
+            )
         if not isinstance(f_install_prefix, str) or not f_install_prefix.startswith(
             "/"
         ):

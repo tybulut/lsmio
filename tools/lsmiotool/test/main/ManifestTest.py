@@ -268,6 +268,26 @@ class ManifestTest(unittest.TestCase):
                     f"site.exclusive must be a boolean, got: {f_val!r}",
                 )
 
+        # Non-Slurm manifests reject exclusive: true via SiteProfile validation
+        for f_non_slurm in ("ISAMBARD", "DEV"):
+            f_ns_profile = self.m_registry.getProfile(f_non_slurm)
+            f_ns_plan = RunPlanner.createPlan(
+                f_request=f_req,
+                f_profile=f_ns_profile,
+                f_run_id_source=lambda: f"run-test-exclusive-{f_non_slurm.lower()}",
+                f_clock=lambda: "2026-12-07T12:00:00Z",
+                f_token_source=iter(f"lm-{f_i:024x}" for f_i in range(100)).__next__,
+            )
+            f_ns_bad = json.loads(ManifestSerializer.serialize(f_ns_plan))
+            f_ns_bad["site"]["exclusive"] = True
+            with self.subTest(non_slurm=f_non_slurm):
+                with self.assertRaises(ManifestValidationError) as f_ctx:
+                    ManifestSerializer.deserialize(f_ns_bad)
+                self.assertIn(
+                    f"exclusive is only valid for Slurm sites, got scheduler: {f_ns_profile.scheduler.value!r}",
+                    str(f_ctx.exception),
+                )
+
     def testSchemaVersionValidation(self) -> None:
         """Assert fail-closed rejection of missing, non-1, non-integer, or float schema_version."""
         f_req = RunRequest("ior", "local")
