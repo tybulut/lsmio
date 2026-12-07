@@ -46,6 +46,7 @@ from lsmiotool.test.parse.PhaseReportTest import BM_HEADER, ONE_MIB, sampleSuite
 LAYOUT_DATE = "2026-10-07"
 PHASE_HEADER = [
     " mpi-barrier: 1",
+    " durability: engine",
     " rankShift: 1",
     " rankShiftNodes: shared",
     " rankShiftSelfRanks: 8",
@@ -287,11 +288,11 @@ class LsmioAggOutputTest(unittest.TestCase):
                 self.assertEqual(f_row["legacy_check"], "ok")
                 if f_idx == 0:
                     for f_removed in (
-                        "durability",
                         "leveldb_close_flush",
                         "gap_us",
                     ):
                         self.assertNotIn(f_removed, f_row)
+                self.assertEqual(f_row["durability"], "engine")
                 self.assertEqual(f_row["rank_shift"], "1")
                 self.assertEqual(f_row["rank_shift_nodes"], "shared")
                 self.assertEqual(f_row["rank_shift_self_ranks"], "8")

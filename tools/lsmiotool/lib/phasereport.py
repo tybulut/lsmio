@@ -95,6 +95,7 @@ PHASE_REPORT_COLUMNS: Tuple[str, ...] = (
     + tuple(f"{f_window}_mibs" for f_window in _WINDOWS)
     + ("legacy_row_us", "legacy_check")
     + (
+        "durability",
         "rank_shift",
         "rank_shift_nodes",
         "rank_shift_self_ranks",
@@ -118,6 +119,7 @@ EPOCPP_PHASE_REPORT_COLUMNS: Tuple[str, ...] = (
 # Header keys read from a log (first occurrence), as printed by bm_base.cpp and the engines
 _HEADER_KEYS = frozenset(
     (
+        "durability",
         "rankShift",
         "rankShiftNodes",
         "rankShiftSelfRanks",
@@ -494,6 +496,7 @@ def phaseRowsForSet(
         "nodes": f_nodes,
         "stripe": f_stripe,
         "block": f_block,
+        "durability": f_headers.get("durability", ""),
         "rank_shift": f_headers.get("rankShift", ""),
         "rank_shift_nodes": f_headers.get("rankShiftNodes", "") if f_shifted else "",
         "rank_shift_self_ranks": (

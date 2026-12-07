@@ -213,7 +213,7 @@ class PhaseReportTest(unittest.TestCase):
     # ---- parsing ----
 
     def testHeaderValuesAndMpiDisabled(self) -> None:
-        # durability and leveldbCloseFlush are ignored on this branch; rankShift* and globalFlush are read
+        # leveldbCloseFlush is ignored; durability, rankShift* and globalFlush are read (first occurrence wins)
         f_parsed = parseRankLog(
             [
                 " MPI: Enabled",
@@ -237,6 +237,7 @@ class PhaseReportTest(unittest.TestCase):
             f_parsed.m_headers,
             {
                 "mpi-barrier": "1",
+                "durability": "page-cache",
                 "rankShift": "1",
                 "rankShiftNodes": "simulated:3",
                 "rankShiftSelfRanks": "0",
@@ -570,8 +571,8 @@ class PhaseReportTest(unittest.TestCase):
 
     def testPhaseReportColumnsOrder(self) -> None:
         f_columns = PHASE_REPORT_COLUMNS
-        self.assertEqual(len(f_columns), 53)
-        self.assertEqual(len(set(f_columns)), 53)
+        self.assertEqual(len(f_columns), 54)
+        self.assertEqual(len(set(f_columns)), 54)
         self.assertEqual(
             f_columns[:7],
             ("nodes", "stripe", "block", "prefix", "iteration", "side", "bytes"),
@@ -614,6 +615,7 @@ class PhaseReportTest(unittest.TestCase):
             (
                 "legacy_row_us",
                 "legacy_check",
+                "durability",
                 "rank_shift",
                 "rank_shift_nodes",
                 "rank_shift_self_ranks",
@@ -626,7 +628,7 @@ class PhaseReportTest(unittest.TestCase):
                 "source_log",
             ),
         )
-        for f_removed in ("gap_us", "durability", "leveldb_close_flush"):
+        for f_removed in ("gap_us", "leveldb_close_flush"):
             self.assertNotIn(f_removed, f_columns)
 
     # ---- legacy cross-check ----
@@ -871,6 +873,7 @@ class PhaseReportTest(unittest.TestCase):
         self.assertEqual(
             [f_row[f_c] for f_c in PHASE_REPORT_COLUMNS[43:]],
             [
+                "engine",
                 "1",
                 "simulated:3",
                 "0",
@@ -883,8 +886,7 @@ class PhaseReportTest(unittest.TestCase):
                 "rank_0.log",
             ],
         )
-        self.assertEqual(len(PHASE_REPORT_COLUMNS), 53)
-        self.assertNotIn("durability", f_row)
+        self.assertEqual(len(PHASE_REPORT_COLUMNS), 54)
 
         # Without rankShift (0 or absent), shift detail columns stay empty
         f_unshifted, _ = self.setRows(
@@ -908,6 +910,7 @@ class PhaseReportTest(unittest.TestCase):
             rankLogLines([sampleSuite(f_iterations=1)], BARRIER_HEADER)
         )
         for f_column in (
+            "durability",
             "rank_shift",
             "rank_shift_nodes",
             "rank_shift_self_ranks",
@@ -1035,9 +1038,9 @@ class PhaseReportTest(unittest.TestCase):
         self.assertTrue(f_raw.startswith(",".join(PHASE_REPORT_COLUMNS) + "\n"))
         self.assertNotIn("\r", f_raw)
         f_table = self.readReport(f_out)
-        self.assertEqual(len(f_table[0]), 53)
+        self.assertEqual(len(f_table[0]), 54)
         self.assertEqual(tuple(f_table[0]), PHASE_REPORT_COLUMNS)
-        self.assertTrue(all(len(f_r) == 53 for f_r in f_table))
+        self.assertTrue(all(len(f_r) == 54 for f_r in f_table))
         f_rows = [dict(zip(f_table[0], f_r)) for f_r in f_table[1:]]
         self.assertEqual(len(f_rows), len(f_sets) * 6)
         f_set_order = []
@@ -1099,7 +1102,7 @@ class PhaseReportTest(unittest.TestCase):
         self.assertEqual(len(f_keys), 8)
         self.assertEqual(len(set(f_keys)), 8)
         self.assertEqual(
-            {f_r[52] for f_r in f_table[1:]}, {"s4/rank_0.log", "s16/rank_0.log"}
+            {f_r[53] for f_r in f_table[1:]}, {"s4/rank_0.log", "s16/rank_0.log"}
         )
 
     def testWriterWritesNothingWithoutRowsAndKeepsAnExistingFile(self) -> None:
