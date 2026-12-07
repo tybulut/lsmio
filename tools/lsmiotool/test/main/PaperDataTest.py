@@ -805,7 +805,19 @@ class PaperDataBuildTest(unittest.TestCase):
             "epocpp-report.csv",
             [
                 ["2", "4", "1M", "write", "", "", "", "0", "", "", "unknown"],
-                ["4", "4", "1M", "write", "100.00", "90.00", "80.00", "1", "10", "10", "ok"],
+                [
+                    "4",
+                    "4",
+                    "1M",
+                    "write",
+                    "100.00",
+                    "90.00",
+                    "80.00",
+                    "1",
+                    "10",
+                    "10",
+                    "ok",
+                ],
             ],
         )
         f_nan_res = paperdata.buildDataset(
@@ -830,9 +842,7 @@ class PaperDataBuildTest(unittest.TestCase):
         f_log_dir = os.path.join(f_raw_arm, "2", "2026-11-15")
         os.makedirs(f_log_dir, exist_ok=True)
         with open(
-            os.path.join(
-                f_log_dir, "out-epocpp-native-bw-4-1M-2026-11-15-h0-r01.txt"
-            ),
+            os.path.join(f_log_dir, "out-epocpp-native-bw-4-1M-2026-11-15-h0-r01.txt"),
             "w",
             encoding="utf-8",
         ) as f_log:
@@ -868,9 +878,124 @@ class PaperDataBuildTest(unittest.TestCase):
             DatasetSpec("bf.tsv", "epocpp-bw", "outputs-epocpp-native-bw"),
             self.m_dir,
         )
-        self.assertTrue(
-            f_backfilled.lines[1].endswith("\t66.67\t1.50\t66.67\t66.67")
+        self.assertTrue(f_backfilled.lines[1].endswith("\t66.67\t1.50\t66.67\t66.67"))
+        # 11-column legacy report also backfills cols 11..14 when all 11 prefix cols match
+        writeReport(
+            self.m_dir,
+            "outputs-epocpp-native-bw",
+            "epocpp-report.csv",
+            [
+                [
+                    "2",
+                    "4",
+                    "1M",
+                    "write",
+                    "100.00",
+                    "75.00",
+                    "50.00",
+                    "1",
+                    "2097152",
+                    "2097152",
+                    "ok",
+                ]
+            ],
         )
+        f_backfilled_11 = paperdata.buildDataset(
+            DatasetSpec("bf11.tsv", "epocpp-bw", "outputs-epocpp-native-bw"),
+            self.m_dir,
+        )
+        self.assertTrue(
+            f_backfilled_11.lines[1].endswith("\t66.67\t1.50\t66.67\t66.67")
+        )
+        # Drift in Best/Runs, drift in 13-col Effective, or missing raw-log node raises PaperDataError
+        for f_bad_rows, f_msg in (
+            (
+                [
+                    [
+                        "2",
+                        "4",
+                        "1M",
+                        "write",
+                        "120.00",
+                        "75.00",
+                        "50.00",
+                        "1",
+                        "2097152",
+                        "2097152",
+                        "ok",
+                    ]
+                ],
+                "disagree with report for nodes=2 stripes=4 block size=1M write in column 'Best'",
+            ),
+            (
+                [
+                    [
+                        "2",
+                        "4",
+                        "1M",
+                        "write",
+                        "100.00",
+                        "75.00",
+                        "50.00",
+                        "1",
+                        "2097152",
+                        "2097152",
+                        "ok",
+                        "80.00",
+                        "1.25",
+                    ]
+                ],
+                "in column 'Effective'",
+            ),
+            (
+                [
+                    [
+                        "4",
+                        "4",
+                        "1M",
+                        "write",
+                        "100.00",
+                        "75.00",
+                        "50.00",
+                        "1",
+                        "2097152",
+                        "2097152",
+                        "ok",
+                    ]
+                ],
+                "have no run for nodes=4 stripes=4 block size=1M write",
+            ),
+            (
+                [
+                    [
+                        "2",
+                        "4",
+                        "1M",
+                        "write",
+                        "bad",
+                        "75.00",
+                        "50.00",
+                        "1",
+                        "2097152",
+                        "2097152",
+                        "ok",
+                    ]
+                ],
+                "is not a number in column 'Best'",
+            ),
+        ):
+            writeReport(
+                self.m_dir,
+                "outputs-epocpp-native-bw",
+                "epocpp-report.csv",
+                f_bad_rows,
+            )
+            with self.assertRaises(PaperDataError) as f_ctx:
+                paperdata.buildDataset(
+                    DatasetSpec("bf_bad.tsv", "epocpp-bw", "outputs-epocpp-native-bw"),
+                    self.m_dir,
+                )
+            self.assertIn(f_msg, str(f_ctx.exception))
         f_short_log_dir = os.path.join(self.m_dir, "epshort", "2", "2026-11-15")
         os.makedirs(f_short_log_dir, exist_ok=True)
         with open(
@@ -1890,19 +2015,61 @@ class PaperDataReadSeriesTest(unittest.TestCase):
             f_epbw_path = os.path.join(f_dir, "epbw.tsv")
             with open(f_epbw_path, "w", newline="") as f_file:
                 f_file.write("\r\n")
-                f_file.write(
-                    "1\t4\t1M\twrite\t0.00\t0.00\t0.00" + "\tNA" * 8 + "\r\n"
-                )
+                f_file.write("1\t4\t1M\r\n")
+                f_file.write("1\t4\t1M\twrite\t0.00\t0.00\t0.00" + "\tNA" * 8 + "\r\n")
                 f_file.write(
                     "2\t4\t1M\twrite\t100.00\t80.00\t50.00\t10\t100\t100\tok\t66.67\t1.50\r\n"
-                )
-                f_file.write(
-                    "4\t4\t1M\twrite\t200.00\t180.00\t150.00\t10\t100\t100\tok\t\t\r\n"
                 )
             f_epbw_series = paperdata.SeriesSpec("E", "epbw.tsv", 4, "1M", "write", 11)
             self.assertEqual(
                 paperdata.readSeries(f_epbw_path, f_epbw_series),
-                ([1, 2, 4], [0.0, 66.67, 200.0]),
+                ([1, 2], [0.0, 66.67]),
+            )
+            # A measured epocpp-bw row lacking Effective raises PaperDataError rather than mixing Best
+            with open(f_epbw_path, "a", newline="") as f_file:
+                f_file.write(
+                    "4\t4\t1M\twrite\t200.00\t180.00\t150.00\t10\t100\t100\tok\t\t\r\n"
+                )
+            with self.assertRaises(PaperDataError) as f_ctx:
+                paperdata.readSeries(f_epbw_path, f_epbw_series)
+            self.assertIn("lacks Effective bandwidth", str(f_ctx.exception))
+
+            # A non-zero row with Runs=NA and Effective=NA is still rejected (never falls back to Best)
+            f_na_bad_path = os.path.join(f_dir, "epbw-na-bad.tsv")
+            with open(f_na_bad_path, "w", newline="") as f_file:
+                f_file.write(
+                    "2\t4\t1M\twrite\t250.00\t200.00\t150.00\tNA\t100\t100\tok\tNA\tNA\tNA\tNA\r\n"
+                )
+            with self.assertRaises(PaperDataError) as f_ctx:
+                paperdata.readSeries(f_na_bad_path, f_epbw_series)
+            self.assertIn("lacks Effective bandwidth", str(f_ctx.exception))
+
+            # Round-trip buildDataset(fill=zero) with both a missing-node placeholder (N=1)
+            # and a failed run (N=2, Runs=0, Effective='') alongside a measured run (N=4)
+            f_arm_dir = os.path.join(f_dir, "epoc", "outputs-epocpp-native-bw")
+            os.makedirs(f_arm_dir, exist_ok=True)
+            with open(
+                os.path.join(f_arm_dir, "epocpp-report.csv"), "w", newline=""
+            ) as f_file:
+                f_file.write(",".join(paperdata.EPOCPP_HEADER) + "\n")
+                f_file.write("2,4,1M,write,,,,0,,,unknown,,,,\n")
+                f_file.write(
+                    "4,4,1M,write,100.00,80.00,50.00,10,100,100,ok,66.67,1.50,60.00,40.00\n"
+                )
+            f_rt_spec = paperdata.DatasetSpec(
+                f_output="rt-epbw.tsv",
+                f_kind="epocpp-bw",
+                f_source="epoc/outputs-epocpp-native-bw",
+                f_missing=paperdata.MISSING_PLACEHOLDER,
+                f_grid=paperdata.Selection((1, 2, 4), (4,), ("1M",), ("write",)),
+                f_fill=paperdata.FILL_ZERO,
+            )
+            f_rt_res = paperdata.buildDataset(f_rt_spec, f_dir)
+            f_rt_tsv = os.path.join(f_dir, "rt-epbw.tsv")
+            paperdata.writeLines(f_rt_tsv, f_rt_res.lines)
+            self.assertEqual(
+                paperdata.readSeries(f_rt_tsv, f_epbw_series),
+                ([1, 2, 4], [0.0, 0.0, 66.67]),
             )
 
     def testMissingTsvIsAnError(self) -> None:
@@ -1935,7 +2102,7 @@ class PaperDataReadSeriesTest(unittest.TestCase):
         os.path.isdir(os.path.join(_REPO_ROOT, "lsmio-data", *f_parts))
         for f_parts in (
             ("synthetic", "viking"),
-            ("synthetic", "viking2.metadata.struggles"),
+            ("synthetic", "viking2.later"),
             ("synthetic", "viking2.baking"),
             ("synthetic", "viking2.rebuild"),
             ("synthetic", "archer2"),
@@ -1986,9 +2153,7 @@ class PaperDataGoldenTest(unittest.TestCase):
             f_r.spec.output: f_r.placeholders for f_r in f_results if f_r.placeholders
         }
 
-        def wholeNode(
-            f_node: int, f_ops: tuple = ("read", "write")
-        ) -> list:
+        def wholeNode(f_node: int, f_ops: tuple = ("read", "write")) -> list:
             return [
                 (f_node, f_stripes, f_size, f_op)
                 for f_stripes in (4, 16)
@@ -2009,19 +2174,19 @@ class PaperDataGoldenTest(unittest.TestCase):
             f_expected[f"archer2/ssd/bm/lsm-report-{f_name}.tsv"] = wholeNode(24)
         f_epoc_arms = ("posix", "adios2", "plugin", "native")
         for f_arm in f_epoc_arms:
-            f_expected[
-                f"epocpp/viking2-metadata/hdd/bw/epocpp-report-{f_arm}.tsv"
-            ] = wholeNode(1) + wholeNode(48)
-            f_expected[
-                f"epocpp/viking2-v2/hdd/bw/epocpp-report-{f_arm}.tsv"
-            ] = wholeNode(1)
+            f_expected[f"epocpp/viking2-metadata/hdd/bw/epocpp-report-{f_arm}.tsv"] = (
+                wholeNode(1) + wholeNode(48)
+            )
+            f_expected[f"epocpp/viking2-v2/hdd/bw/epocpp-report-{f_arm}.tsv"] = (
+                wholeNode(1)
+            )
         for f_arm in ("baseline",) + f_epoc_arms:
             f_expected[
                 f"epocpp/viking2-metadata/hdd/runtime/epocpp-report-{f_arm}.tsv"
             ] = wholeNode(1, ("runtime",)) + wholeNode(48, ("runtime",))
-            f_expected[
-                f"epocpp/viking2-v2/hdd/runtime/epocpp-report-{f_arm}.tsv"
-            ] = wholeNode(1, ("runtime",))
+            f_expected[f"epocpp/viking2-v2/hdd/runtime/epocpp-report-{f_arm}.tsv"] = (
+                wholeNode(1, ("runtime",))
+            )
         f_cost_ops = ("adios2", "native", "plugin", "posix")
         f_expected["epocpp/viking2-metadata/hdd/epocpp-cost.tsv"] = wholeNode(
             1, f_cost_ops

@@ -278,10 +278,19 @@ class CompareDataset(NamedTuple):
     pngs: Tuple[ComparePng, ...]
 
 
+class _ParsedEpocppArm(NamedTuple):
+    path: str
+    runtime_values: Dict[Tuple[str, str, int, int, str], float]
+    bw_rows: Tuple[Tuple[Tuple[str, str, int, int, str], float, bool, float], ...]
+    unreadable_rows: int
+
+
 class ComparePoints(NamedTuple):
     path: str
     values: Dict[Tuple[str, str, int, int, str], float]
     unreadable_rows: int
+    bw_metric: Optional[str] = None
+    mixed_bw: bool = False
 
 
 class CompareArm(NamedTuple):
@@ -300,6 +309,8 @@ class CompareLoad(NamedTuple):
     variants_kind: Optional[str]
     arms: Tuple[CompareArm, ...]
     points: Dict[Tuple[int, str, int, int, str], float]
+    epocpp_bw_metric: Optional[str] = None
+    epocpp_bw_fallback_paths: Tuple[str, ...] = ()
 
 
 def warningLine(f_points: ComparePoints) -> Optional[str]:
@@ -433,8 +444,57 @@ class CompareReportReader:
         )
 
     @classmethod
-    def readEpocppArmReport(cls, f_path: str) -> ComparePoints:
-        f_values: Dict[Tuple[str, str, int, int, str], float] = {}
+    def _verifiedBackfillEffective(
+        cls,
+        f_path: str,
+        f_raw_rows: Sequence[Dict[str, str]],
+    ) -> Dict[Tuple[int, int, str, str], str]:
+        """Backfill Effective in memory for 11-column legacy reports when raw logs match."""
+        f_arm_dir = os.path.dirname(os.path.abspath(f_path))
+        try:
+            f_fresh_rows = epocppreport.armReportRows(f_arm_dir)
+        except OSError:
+            return {}
+        if not f_fresh_rows:
+            return {}
+        f_by_key = {
+            (int(f_r[0]), int(f_r[1]), f_r[2], f_r[3]): f_r for f_r in f_fresh_rows
+        }
+        f_tail_cols = epocppreport._LEGACY_REPORT_HEADER[4:]
+        f_eff_map: Dict[Tuple[int, int, str, str], str] = {}
+        for f_row in f_raw_rows:
+            f_metric = (f_row.get("Metric") or "").strip()
+            if f_metric not in ("runtime", "write", "read"):
+                continue
+            f_nodes = cls.nodesOf(f_row.get("N"))
+            f_stripes = cls.stripesOf(f_row.get("Stripes"))
+            f_block = cls.blockOf(f_row.get("BlockSize"))
+            if f_nodes is None or f_stripes is None or f_block is None:
+                continue
+            f_rkey = (f_nodes, f_stripes, f_block, f_metric)
+            f_fresh = f_by_key.get(f_rkey)
+            if f_fresh is None:
+                return {}
+            f_expected_prefix = [
+                str(f_nodes),
+                str(f_stripes),
+                f_block,
+                f_metric,
+                *[(f_row.get(f_c) or "").strip() for f_c in f_tail_cols],
+            ]
+            if f_expected_prefix != f_fresh[:11]:
+                return {}
+            f_eff_map[f_rkey] = f_fresh[11]
+        return f_eff_map
+
+    @classmethod
+    def _parseEpocppArm(
+        cls,
+        f_path: str,
+        f_allow_backfill: bool = True,
+    ) -> _ParsedEpocppArm:
+        f_runtime_values: Dict[Tuple[str, str, int, int, str], float] = {}
+        f_bw_rows: List[Tuple[Tuple[str, str, int, int, str], float, bool, float]] = []
         f_unreadable_rows = 0
         try:
             with open(f_path, encoding="utf-8", newline="") as f_f:
@@ -448,9 +508,14 @@ class CompareReportReader:
                         f_path,
                         ValueError(f"{f_path} is not an epocpp arm report"),
                     )
-                for f_row in f_reader:
-                    if not f_row:
-                        continue
+                f_raw_rows = [f_row for f_row in f_reader if f_row]
+                f_backfilled = (
+                    cls._verifiedBackfillEffective(f_path, f_raw_rows)
+                    if f_fieldnames == epocppreport._LEGACY_REPORT_HEADER
+                    and f_allow_backfill
+                    else {}
+                )
+                for f_row in f_raw_rows:
                     f_metric_cell = f_row.get("Metric")
                     if f_metric_cell is None:
                         continue
@@ -465,22 +530,66 @@ class CompareReportReader:
                         continue
                     if (f_stripes, f_block) not in _COMBINATIONS_SET:
                         continue
-                    f_eff = (f_row.get("Effective") or "").strip()
-                    f_cell = (
-                        f_eff
-                        if f_metric in ("write", "read") and f_eff
-                        else f_row.get("Best")
-                    )
-                    f_values[("", f_metric, f_nodes, f_stripes, f_block)] = cls.valueOf(
-                        f_cell
-                    )
+                    f_vkey = ("", f_metric, f_nodes, f_stripes, f_block)
+                    f_best_val = cls.valueOf(f_row.get("Best"))
+                    if f_metric == "runtime":
+                        f_runtime_values[f_vkey] = f_best_val
+                    else:
+                        f_eff_cell = f_backfilled.get(
+                            (f_nodes, f_stripes, f_block, f_metric),
+                            (f_row.get("Effective") or "").strip(),
+                        )
+                        f_bw_rows.append(
+                            (
+                                f_vkey,
+                                f_best_val,
+                                bool(f_eff_cell),
+                                cls.valueOf(f_eff_cell),
+                            )
+                        )
         except (OSError, UnicodeDecodeError, csv.Error) as f_err:
             raise CompareReportError(f_path, f_err) from f_err
+        return _ParsedEpocppArm(
+            path=f_path,
+            runtime_values=f_runtime_values,
+            bw_rows=tuple(f_bw_rows),
+            unreadable_rows=f_unreadable_rows,
+        )
+
+    @classmethod
+    def readEpocppArmReport(
+        cls,
+        f_path: str,
+        f_bw_column: Optional[str] = None,
+    ) -> ComparePoints:
+        if f_bw_column not in (None, "Effective", "Best"):
+            raise ValueError(f"Unsupported epocpp bandwidth column: {f_bw_column}")
+        f_parsed = cls._parseEpocppArm(f_path, f_allow_backfill=(f_bw_column != "Best"))
+        f_any_eff = any(f_ep for _, _, f_ep, _ in f_parsed.bw_rows)
+        f_any_best_only = any(
+            (not f_ep) and (not math.isnan(f_bv))
+            for _, f_bv, f_ep, _ in f_parsed.bw_rows
+        )
+        f_mixed_bw = f_any_eff and f_any_best_only
+        if f_bw_column is not None:
+            f_chosen: Optional[str] = f_bw_column if f_parsed.bw_rows else None
+        elif f_any_eff and not f_any_best_only:
+            f_chosen = "Effective"
+        elif f_any_best_only:
+            f_chosen = "Best"
+        else:
+            f_chosen = None
+
+        f_values = dict(f_parsed.runtime_values)
+        for f_vkey, f_bv, _, f_ev in f_parsed.bw_rows:
+            f_values[f_vkey] = f_ev if f_chosen == "Effective" else f_bv
 
         return ComparePoints(
             path=f_path,
             values=f_values,
-            unreadable_rows=f_unreadable_rows,
+            unreadable_rows=f_parsed.unreadable_rows,
+            bw_metric=f_chosen,
+            mixed_bw=f_mixed_bw,
         )
 
     @classmethod
@@ -876,8 +985,6 @@ class CompareDatasetBuilder:
         try:
             if f_kind == "lsm":
                 f_points = CompareReportReader.readLsmReport(f_abs)
-            elif f_kind == "epocpp_arm":
-                f_points = CompareReportReader.readEpocppArmReport(f_abs)
             elif f_kind == "epocpp_cost":
                 f_points = CompareReportReader.readEpocppCostReport(f_abs)
             else:
@@ -1063,14 +1170,19 @@ class CompareDatasetBuilder:
         f_points: Dict[Tuple[int, str, int, int, str], float] = {}
         f_allowed_metrics = cli.CompareCliParser.BENCHMARK_METRICS[f_benchmark]
 
+        f_epocpp_bw_metric: Optional[str] = None
+        f_epocpp_bw_fallback_paths: Tuple[str, ...] = ()
         if f_benchmark == "epocpp":
+            f_folder_cost: Dict[str, Optional[ComparePoints]] = {}
+            f_raw_arms: List[Tuple[int, str, str, str, _ParsedEpocppArm]] = []
             for f_pos, f_folder in enumerate(f_folders):
                 ensureEpocppReports(f_folder)
                 f_cost_path = os.path.join(f_folder, epocppreport.COST_REPORT_FILE)
-                f_cost_points: Optional[ComparePoints] = None
-                if os.path.isfile(f_cost_path):
-                    f_cost_points = self._readReport(f_cost_path, "epocpp_cost")
-
+                f_folder_cost[f_folder] = (
+                    self._readReport(f_cost_path, "epocpp_cost")
+                    if os.path.isfile(f_cost_path)
+                    else None
+                )
                 for f_child_name in sorted(os.listdir(f_folder)):
                     f_child_path = os.path.join(f_folder, f_child_name)
                     if not os.path.isdir(f_child_path):
@@ -1085,60 +1197,123 @@ class CompareDatasetBuilder:
                     )
                     if not os.path.isfile(f_arm_report_path):
                         continue
-                    f_arm_pts = self._readReport(f_arm_report_path, "epocpp_arm")
-                    if f_arm_pts is None:
+                    f_abs_arm = os.path.abspath(f_arm_report_path)
+                    try:
+                        f_parsed_arm = CompareReportReader._parseEpocppArm(f_abs_arm)
+                    except CompareReportError as f_err:
+                        self.m_reports[f_abs_arm] = None
+                        log.Console.warning(str(f_err))
                         continue
-
-                    f_arm_id = f_child_name[len("outputs-") :]
-                    f_is_baseline = (
-                        f_child_name == "outputs-" + arms.EPOCPP_BASELINE_ARM
+                    f_raw_arms.append(
+                        (f_pos, f_folder, f_child_name, f_abs_arm, f_parsed_arm)
                     )
-                    f_arm = CompareArm(
-                        folder=f_folder,
-                        position=f_pos,
-                        child=f_child_name,
-                        reading="epocpp",
-                        base_label=f_arm_id,
-                        rank=seriesRank(f_arm_id),
-                        is_baseline=f_is_baseline,
-                        base_child=None,
+
+            f_sel_metrics = (
+                self.m_request.metrics
+                if self.m_request.metrics is not None
+                else cli.CompareCliParser.DEFAULT_METRICS["epocpp"]
+            )
+
+            def _isSelectedBw(f_vkey: Tuple[str, str, int, int, str]) -> bool:
+                _, f_met, f_n, f_s, f_bl = f_vkey
+                return (
+                    f_met in f_sel_metrics
+                    and (self.m_request.nodes is None or f_n in self.m_request.nodes)
+                    and (
+                        self.m_request.stripes is None or f_s in self.m_request.stripes
                     )
-                    f_arm_idx = len(f_arms)
-                    f_arms.append(f_arm)
+                    and (self.m_request.blocks is None or f_bl in self.m_request.blocks)
+                )
 
-                    for (
-                        _,
-                        f_metric,
-                        f_nodes,
-                        f_stripes,
-                        f_block,
-                    ), f_val in f_arm_pts.values.items():
-                        if f_metric in f_allowed_metrics:
-                            f_points[
-                                (f_arm_idx, f_metric, f_nodes, f_stripes, f_block)
-                            ] = f_val
+            f_any_sel_eff = False
+            f_lacking_list: List[str] = []
+            for _, _, _, _, f_parsed_arm in f_raw_arms:
+                f_sel_rows = [
+                    f_r for f_r in f_parsed_arm.bw_rows if _isSelectedBw(f_r[0])
+                ]
+                if any(f_ep for _, _, f_ep, _ in f_sel_rows):
+                    f_any_sel_eff = True
+                if any(
+                    (not f_ep) and (not math.isnan(f_bv))
+                    for _, f_bv, f_ep, _ in f_sel_rows
+                ):
+                    f_lacking_list.append(f_parsed_arm.path)
 
-                    # Wall-time backend arm gets cost points
-                    if not f_is_baseline and not f_arm_id.endswith("-bw"):
-                        f_backend = f_child_name[len("outputs-epocpp-") :]
-                        if f_cost_points is not None and "cost" in f_allowed_metrics:
-                            for (
-                                f_b,
-                                f_m,
-                                f_nodes,
-                                f_stripes,
-                                f_block,
-                            ), f_val in f_cost_points.values.items():
-                                if f_b == f_backend and f_m == "cost":
-                                    f_points[
-                                        (
-                                            f_arm_idx,
-                                            "cost",
-                                            f_nodes,
-                                            f_stripes,
-                                            f_block,
-                                        )
-                                    ] = f_val
+            if f_any_sel_eff and not f_lacking_list:
+                f_epocpp_bw_metric = "Effective"
+            elif f_lacking_list:
+                f_epocpp_bw_metric = "Best"
+                if f_any_sel_eff:
+                    f_epocpp_bw_fallback_paths = tuple(f_lacking_list)
+
+            for f_pos, f_folder, f_child_name, f_abs_arm, f_parsed_arm in f_raw_arms:
+                f_arm_values = dict(f_parsed_arm.runtime_values)
+                for f_vkey, f_bv, f_ep, f_ev in f_parsed_arm.bw_rows:
+                    f_arm_values[f_vkey] = (
+                        f_bv
+                        if f_epocpp_bw_metric == "Best"
+                        else (f_ev if f_ep else f_bv)
+                    )
+                f_arm_pts = ComparePoints(
+                    path=f_parsed_arm.path,
+                    values=f_arm_values,
+                    unreadable_rows=f_parsed_arm.unreadable_rows,
+                    bw_metric=f_epocpp_bw_metric if f_parsed_arm.bw_rows else None,
+                )
+                self.m_reports[f_abs_arm] = f_arm_pts
+                f_warn = CompareReportReader.warningLine(f_arm_pts)
+                if f_warn is not None:
+                    log.Console.warning(f_warn)
+
+                f_cost_points = f_folder_cost[f_folder]
+                f_arm_id = f_child_name[len("outputs-") :]
+                f_is_baseline = f_child_name == "outputs-" + arms.EPOCPP_BASELINE_ARM
+                f_arm = CompareArm(
+                    folder=f_folder,
+                    position=f_pos,
+                    child=f_child_name,
+                    reading="epocpp",
+                    base_label=f_arm_id,
+                    rank=seriesRank(f_arm_id),
+                    is_baseline=f_is_baseline,
+                    base_child=None,
+                )
+                f_arm_idx = len(f_arms)
+                f_arms.append(f_arm)
+
+                for (
+                    _,
+                    f_metric,
+                    f_nodes,
+                    f_stripes,
+                    f_block,
+                ), f_val in f_arm_pts.values.items():
+                    if f_metric in f_allowed_metrics:
+                        f_points[(f_arm_idx, f_metric, f_nodes, f_stripes, f_block)] = (
+                            f_val
+                        )
+
+                # Wall-time backend arm gets cost points
+                if not f_is_baseline and not f_arm_id.endswith("-bw"):
+                    f_backend = f_child_name[len("outputs-epocpp-") :]
+                    if f_cost_points is not None and "cost" in f_allowed_metrics:
+                        for (
+                            f_b,
+                            f_m,
+                            f_nodes,
+                            f_stripes,
+                            f_block,
+                        ), f_val in f_cost_points.values.items():
+                            if f_b == f_backend and f_m == "cost":
+                                f_points[
+                                    (
+                                        f_arm_idx,
+                                        "cost",
+                                        f_nodes,
+                                        f_stripes,
+                                        f_block,
+                                    )
+                                ] = f_val
 
         elif f_benchmark in ("lsmio", "ior"):
             for f_pos, f_folder in enumerate(f_folders):
@@ -1330,6 +1505,8 @@ class CompareDatasetBuilder:
             variants_kind=f_variants_kind,
             arms=tuple(f_arms),
             points=f_points,
+            epocpp_bw_metric=f_epocpp_bw_metric,
+            epocpp_bw_fallback_paths=f_epocpp_bw_fallback_paths,
         )
 
     def build(self) -> CompareDataset:
@@ -1465,6 +1642,12 @@ class CompareDatasetBuilder:
         # Charted metrics: M's metrics that P holds, in M's order
         f_p_metrics_set = {f_k[1] for f_k in f_p_points}
         f_charted_metrics = tuple(f_met for f_met in f_m if f_met in f_p_metrics_set)
+
+        if f_load.epocpp_bw_fallback_paths:
+            log.Console.warning(
+                "epocpp bandwidth uses single-dump Best across all series "
+                f"because Effective is missing in {', '.join(f_load.epocpp_bw_fallback_paths)}"
+            )
 
         # Default metrics left out warning (when no explicit --metrics)
         if f_req_metrics is None:
@@ -1822,7 +2005,13 @@ class CompareDatasetBuilder:
                         f_p_title = (
                             f"{METRIC_TITLES[f_metric]}, {f_s} stripes / {f_bl} blocks"
                         )
-                        f_y_label = METRIC_Y_LABELS[f_metric]
+                        f_y_label = (
+                            "Effective MiB/s"
+                            if f_benchmark == "epocpp"
+                            and f_metric in ("write", "read")
+                            and f_load.epocpp_bw_metric == "Effective"
+                            else METRIC_Y_LABELS[f_metric]
+                        )
                         f_zero_line = f_metric == "cost"
                         f_value_labels = False
 
@@ -1895,7 +2084,13 @@ class CompareDatasetBuilder:
                     f_grid_rows = []
                     for f_metric in f_charted_metrics:
                         f_p_title = f"{METRIC_TITLES[f_metric]}"
-                        f_y_label = METRIC_Y_LABELS[f_metric]
+                        f_y_label = (
+                            "Effective MiB/s"
+                            if f_benchmark == "epocpp"
+                            and f_metric in ("write", "read")
+                            and f_load.epocpp_bw_metric == "Effective"
+                            else METRIC_Y_LABELS[f_metric]
+                        )
                         f_zero_line = f_metric == "cost"
                         f_value_labels = False
 

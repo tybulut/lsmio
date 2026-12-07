@@ -616,9 +616,7 @@ def _parseFigure(
                 if len(f_allowed_ops) == 1
                 else f"{', '.join(repr(f_o) for f_o in f_allowed_ops[:-1])} or {f_allowed_ops[-1]!r}"
             )
-            raise PaperDataError(
-                f"{f_where_series}: op '{f_op}' must be {f_choices}"
-            )
+            raise PaperDataError(f"{f_where_series}: op '{f_op}' must be {f_choices}")
         f_series.append(
             SeriesSpec(
                 _requireString(f_item, "label", f_where_series),
@@ -789,10 +787,14 @@ def _decimals(f_cell: str, f_precision: str = "0.01") -> str:
     if not _NUMBER_RE.match(f_cell):
         raise PaperDataError(f"{f_cell!r} is not a number")
     try:
-        return str(Decimal(f_cell).quantize(Decimal(f_precision), rounding=ROUND_HALF_UP))
+        return str(
+            Decimal(f_cell).quantize(Decimal(f_precision), rounding=ROUND_HALF_UP)
+        )
     except InvalidOperation:
         f_places = "two" if f_precision == "0.01" else str(len(f_precision) - 2)
-        raise PaperDataError(f"{f_cell!r} is too large to write with {f_places} decimals")
+        raise PaperDataError(
+            f"{f_cell!r} is too large to write with {f_places} decimals"
+        )
 
 
 def _twoDecimals(f_cell: str) -> str:
@@ -1100,16 +1102,24 @@ def _backfillEpocppEffective(
     f_rows: Dict[RowKey, List[str]],
     f_origin: Dict[RowKey, str],
     f_data_dir: str,
+    f_output: str,
 ) -> None:
-    """Complete 11- or 13-column epocpp-bw rows from raw run logs when present."""
+    """Complete 11- or 13-column epocpp-bw rows from verified raw run logs when present.
+
+    Raises:
+        PaperDataError: raw run logs exist under a source directory but lack a reported
+            run or disagree with any existing column of the report row.
+    """
     from lsmiotool.lib import epocppreport
 
     f_min_width = KINDS["epocpp-bw"]["min_width"]
+    f_m_first, f_m_last = KINDS["epocpp-bw"]["measured"]
     f_short_sources = sorted(
         {
             f_origin[f_key]
             for f_key, f_row in f_rows.items()
             if f_min_width <= len(f_row) < len(EPOCPP_HEADER)
+            and any(f_row[f_m_first : f_m_last + 1])
         }
     )
     for f_source in f_short_sources:
@@ -1119,13 +1129,36 @@ def _backfillEpocppEffective(
         }
         if not f_fresh:
             continue
-        for f_key, f_row in list(f_rows.items()):
+        for f_key in sorted(f_rows):
+            f_row = f_rows[f_key]
             if (
-                f_origin[f_key] == f_source
-                and f_min_width <= len(f_row) < len(EPOCPP_HEADER)
-                and f_key in f_fresh
+                f_origin[f_key] != f_source
+                or not (f_min_width <= len(f_row) < len(EPOCPP_HEADER))
+                or not any(f_row[f_m_first : f_m_last + 1])
             ):
-                f_rows[f_key] = list(f_row[:11]) + f_fresh[f_key][11:]
+                continue
+            if f_key not in f_fresh:
+                raise PaperDataError(
+                    f"{f_output}: raw logs under {f_source} have no run for "
+                    f"{_describe(f_key)} matching report; re-run 'lsmiotool parse'"
+                )
+            f_width = len(f_row)
+            try:
+                f_norm_old = formatRow("epocpp-bw", f_row)[:f_width]
+            except PaperDataError as f_err:
+                raise PaperDataError(f"{f_output}: {f_err}")
+            f_norm_new = formatRow("epocpp-bw", f_fresh[f_key])[:f_width]
+            if f_norm_old != f_norm_new:
+                f_bad_col = next(
+                    f_i for f_i in range(f_width) if f_norm_old[f_i] != f_norm_new[f_i]
+                )
+                raise PaperDataError(
+                    f"{f_output}: raw logs under {f_source} disagree with report for "
+                    f"{_describe(f_key)} in column '{EPOCPP_HEADER[f_bad_col]}' "
+                    f"({f_norm_old[f_bad_col]!r} vs {f_norm_new[f_bad_col]!r}); "
+                    f"re-run 'lsmiotool parse'"
+                )
+            f_rows[f_key] = list(f_row) + f_fresh[f_key][f_width:]
 
 
 def buildDataset(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
@@ -1166,7 +1199,7 @@ def buildDataset(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
             f_rows[f_key] = f_rule_rows[f_key]
             f_origin[f_key] = f_rule.source
     if f_spec.kind == "epocpp-bw":
-        _backfillEpocppEffective(f_rows, f_origin, f_data_dir)
+        _backfillEpocppEffective(f_rows, f_origin, f_data_dir, f_spec.output)
     f_grid = f_spec.grid
     f_nodes = sorted(
         set(f_grid.nodes if f_grid.nodes is not None else (k[0] for k in f_rows))
@@ -1387,13 +1420,12 @@ def generate(
     return f_results
 
 
-def readSeries(
-    f_tsv_path: str, f_series: SeriesSpec
-) -> Tuple[List[int], List[float]]:
+def readSeries(f_tsv_path: str, f_series: SeriesSpec) -> Tuple[List[int], List[float]]:
     """The (node count, metric) points of one series of a paper TSV, by node count.
 
     Raises:
-        PaperDataError: the TSV cannot be read or has a malformed row.
+        PaperDataError: the TSV cannot be read, has a malformed row, or lacks
+            Effective bandwidth on a measured epocpp-bw row.
     """
     f_y_col = f_series.y_col
     f_points: List[Tuple[int, float]] = []
@@ -1402,19 +1434,28 @@ def readSeries(
             for f_row in csv.reader(f_file, delimiter="\t"):
                 if not f_row or not f_row[0].strip().isdigit():
                     continue
-                f_col = (
-                    4
-                    if f_y_col == 11 and (len(f_row) <= 11 or f_row[11] in ("", "NA"))
-                    else f_y_col
-                )
-                if len(f_row) <= f_col:
+                if len(f_row) < 4:
                     continue
                 if (
-                    int(f_row[1]) == f_series.stripes
-                    and f_row[2] == f_series.block_size
-                    and f_row[3] == f_series.op
+                    int(f_row[1]) != f_series.stripes
+                    or f_row[2] != f_series.block_size
+                    or f_row[3] != f_series.op
                 ):
-                    f_points.append((int(f_row[0]), float(f_row[f_col])))
+                    continue
+                if f_y_col == 11:
+                    if len(f_row) <= 11 or f_row[11] in ("", "NA"):
+                        if len(f_row) > 11 and all(
+                            float(f_row[f_c]) == 0.0 for f_c in (4, 5, 6)
+                        ):
+                            f_points.append((int(f_row[0]), 0.0))
+                            continue
+                        raise PaperDataError(
+                            f"{f_tsv_path}: row for nodes={f_row[0]} lacks Effective "
+                            f"bandwidth (column 11)"
+                        )
+                elif len(f_row) <= f_y_col:
+                    continue
+                f_points.append((int(f_row[0]), float(f_row[f_y_col])))
     except OSError as f_err:
         raise PaperDataError(f"cannot read {f_tsv_path}: {f_err}")
     except (ValueError, csv.Error) as f_err:

@@ -399,12 +399,36 @@ class EpocppReportTest(EpocppArchiveFixture):
             ),
             ("49.09", "1.83", "44.55", "40.00"),
         )
-        # timeSeries uses Effective when per-dump rates exist
+        # timeSeries uses Effective when every point of the series has per-dump rates,
+        # and falls back to Best across the whole series if any point lacks Effective
         self.assertEqual(
             epocppreport.timeSeries(f_arm, "write", 4, "1M"), ([2], [50.0])
         )
         self.assertEqual(
             epocppreport.timeSeries(f_arm, "read", 4, "1M"), ([2], [49.09])
+        )
+        f_mixed_arm = self._arm(
+            "epocpp-plugin-bw",
+            "POSIX",
+            {
+                (2, 4, "1M"): [
+                    _log(
+                        2.0,
+                        3 * 1024 * 1024,
+                        (100.0, 1.0, 67.0, 3.0),
+                        None,
+                        {"iwrite": [(100.0, 1.0), (100.0, 1.0), (1.0, 1.0)]},
+                    )
+                ],
+                (4, 4, "1M"): [
+                    _log(2.0, 3 * 1024 * 1024, (200.0, 150.0, 175.0, 3.0), None)
+                ],
+            },
+        )
+        epocppreport.writeArmReport(f_mixed_arm)
+        self.assertEqual(
+            epocppreport.timeSeries(f_mixed_arm, "write", 4, "1M"),
+            ([2, 4], [100.0, 200.0]),
         )
         f_run = epocppreport.parseRunLog(
             _log(
@@ -462,7 +486,9 @@ class EpocppReportTest(EpocppArchiveFixture):
         ):
             with open(f_path, "w", encoding="utf-8") as f_f:
                 f_f.write(",".join(f_hdr) + "\n")
-                f_f.write(f"2,4,1M,runtime,1.000000,1.000000,1.000000,1,0,0,ok{f_extra}\n")
+                f_f.write(
+                    f"2,4,1M,runtime,1.000000,1.000000,1.000000,1,0,0,ok{f_extra}\n"
+                )
             self.assertEqual(epocppreport.readReport(f_path)[0]["Best"], "1.000000")
 
     def testStaleArmReportAndUncountedRuns(self) -> None:
