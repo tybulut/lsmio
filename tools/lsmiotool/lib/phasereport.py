@@ -94,7 +94,18 @@ PHASE_REPORT_COLUMNS: Tuple[str, ...] = (
     + tuple(f"{f_window}_us" for f_window in _WINDOWS)
     + tuple(f"{f_window}_mibs" for f_window in _WINDOWS)
     + ("legacy_row_us", "legacy_check")
-    + ("per_rank_path", "rocksdb_version", "leveldb_version", "source_log")
+    + (
+        "rank_shift",
+        "rank_shift_nodes",
+        "rank_shift_self_ranks",
+        "rank_shift_same_host_ranks",
+        "per_rank_path",
+        "rocksdb_version",
+        "leveldb_version",
+        "rank_shift_delay_s",
+        "global_flush",
+        "source_log",
+    )
 )
 
 # Columns of the EPOC++ phase report: the point and window columns of PHASE_REPORT_COLUMNS
@@ -107,6 +118,12 @@ EPOCPP_PHASE_REPORT_COLUMNS: Tuple[str, ...] = (
 # Header keys read from a log (first occurrence), as printed by bm_base.cpp and the engines
 _HEADER_KEYS = frozenset(
     (
+        "rankShift",
+        "rankShiftNodes",
+        "rankShiftSelfRanks",
+        "rankShiftSameHostRanks",
+        "rankShiftDelay",
+        "globalFlush",
         "perRankPath",
         "rocksdbVersion",
         "leveldbVersion",
@@ -482,13 +499,24 @@ def phaseRowsForSet(
         return []
     f_parsed_source = f_source[1]
     f_headers = f_parsed_source.m_headers
+    f_shifted = f_headers.get("rankShift", "0") not in ("", "0")
     f_columns = {
         "nodes": f_nodes,
         "stripe": f_stripe,
         "block": f_block,
+        "rank_shift": f_headers.get("rankShift", ""),
+        "rank_shift_nodes": f_headers.get("rankShiftNodes", "") if f_shifted else "",
+        "rank_shift_self_ranks": (
+            f_headers.get("rankShiftSelfRanks", "") if f_shifted else ""
+        ),
+        "rank_shift_same_host_ranks": (
+            f_headers.get("rankShiftSameHostRanks", "") if f_shifted else ""
+        ),
         "per_rank_path": f_headers.get("perRankPath", ""),
         "rocksdb_version": f_headers.get("rocksdbVersion", ""),
         "leveldb_version": f_headers.get("leveldbVersion", ""),
+        "rank_shift_delay_s": f_headers.get("rankShiftDelay", "") if f_shifted else "",
+        "global_flush": f_headers.get("globalFlush", ""),
         "source_log": f_source[0],
     }
     f_barriers = f_headers.get("mpi-barrier") == "1" or f_parsed_source.m_mpi_disabled

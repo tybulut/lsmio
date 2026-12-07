@@ -46,6 +46,12 @@ from lsmiotool.test.parse.PhaseReportTest import BM_HEADER, ONE_MIB, sampleSuite
 LAYOUT_DATE = "2026-10-07"
 PHASE_HEADER = [
     " mpi-barrier: 1",
+    " rankShift: 1",
+    " rankShiftNodes: shared",
+    " rankShiftSelfRanks: 8",
+    " rankShiftSameHostRanks: 8",
+    " rankShiftDelay: 10",
+    " globalFlush: 1",
     " perRankPath: 1",
 ]
 FOUR_PREFIXES = [
@@ -278,16 +284,16 @@ class LsmioAggOutputTest(unittest.TestCase):
                 if f_idx == 0:
                     for f_removed in (
                         "durability",
-                        "rank_shift",
-                        "rank_shift_nodes",
-                        "rank_shift_self_ranks",
-                        "rank_shift_same_host_ranks",
-                        "rank_shift_delay_s",
-                        "global_flush",
                         "leveldb_close_flush",
                         "gap_us",
                     ):
                         self.assertNotIn(f_removed, f_row)
+                self.assertEqual(f_row["rank_shift"], "1")
+                self.assertEqual(f_row["rank_shift_nodes"], "shared")
+                self.assertEqual(f_row["rank_shift_self_ranks"], "8")
+                self.assertEqual(f_row["rank_shift_same_host_ranks"], "8")
+                self.assertEqual(f_row["rank_shift_delay_s"], "10")
+                self.assertEqual(f_row["global_flush"], "1")
                 self.assertEqual(f_row["per_rank_path"], "1")
                 self.assertEqual(f_row["full_us"], "1552000")
             # 100 MiB / 1.552 s and 200 MiB / 1.552 s (hand-computed, see PhaseReportTest)

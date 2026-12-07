@@ -214,7 +214,7 @@ class PhaseReportTest(unittest.TestCase):
     # ---- parsing ----
 
     def testHeaderValuesAndMpiDisabled(self) -> None:
-        # the removed keys (durability, rankShift*, globalFlush, leveldbCloseFlush) are ignored
+        # durability and leveldbCloseFlush are ignored on this branch; rankShift* and globalFlush are read
         f_parsed = parseRankLog(
             [
                 " MPI: Enabled",
@@ -238,6 +238,12 @@ class PhaseReportTest(unittest.TestCase):
             f_parsed.m_headers,
             {
                 "mpi-barrier": "1",
+                "rankShift": "1",
+                "rankShiftNodes": "simulated:3",
+                "rankShiftSelfRanks": "0",
+                "rankShiftSameHostRanks": "1",
+                "rankShiftDelay": "10",
+                "globalFlush": "1",
                 "perRankPath": "1",
                 "rocksdbVersion": "9.11.2",
                 "leveldbVersion": "1.23",
@@ -565,8 +571,8 @@ class PhaseReportTest(unittest.TestCase):
 
     def testPhaseReportColumnsOrder(self) -> None:
         f_columns = PHASE_REPORT_COLUMNS
-        self.assertEqual(len(f_columns), 47)
-        self.assertEqual(len(set(f_columns)), 47)
+        self.assertEqual(len(f_columns), 53)
+        self.assertEqual(len(set(f_columns)), 53)
         self.assertEqual(
             f_columns[:7],
             ("nodes", "stripe", "block", "prefix", "iteration", "side", "bytes"),
@@ -609,23 +615,19 @@ class PhaseReportTest(unittest.TestCase):
             (
                 "legacy_row_us",
                 "legacy_check",
+                "rank_shift",
+                "rank_shift_nodes",
+                "rank_shift_self_ranks",
+                "rank_shift_same_host_ranks",
                 "per_rank_path",
                 "rocksdb_version",
                 "leveldb_version",
+                "rank_shift_delay_s",
+                "global_flush",
                 "source_log",
             ),
         )
-        for f_removed in (
-            "gap_us",
-            "durability",
-            "rank_shift",
-            "rank_shift_nodes",
-            "rank_shift_self_ranks",
-            "rank_shift_same_host_ranks",
-            "leveldb_close_flush",
-            "rank_shift_delay_s",
-            "global_flush",
-        ):
+        for f_removed in ("gap_us", "durability", "leveldb_close_flush"):
             self.assertNotIn(f_removed, f_columns)
 
     # ---- legacy cross-check ----
@@ -850,13 +852,16 @@ class PhaseReportTest(unittest.TestCase):
     # ---- header columns ----
 
     def testHeaderColumns(self) -> None:
-        # the old lines (durability, rankShift, globalFlush) are ignored and give no column
         f_header = BARRIER_HEADER + [
             " perRankPath: 1",
             " rocksdbVersion: 9.11.2",
             " leveldbVersion: 1.23",
             " durability: engine",
             " rankShift: 1",
+            " rankShiftNodes: simulated:3",
+            " rankShiftSelfRanks: 0",
+            " rankShiftSameHostRanks: 2",
+            " rankShiftDelay: 10",
             " globalFlush: 1",
         ]
         f_rows, f_warn = self.setRows(
@@ -866,21 +871,54 @@ class PhaseReportTest(unittest.TestCase):
         f_row = f_rows[0]
         self.assertEqual(
             [f_row[f_c] for f_c in PHASE_REPORT_COLUMNS[43:]],
-            ["1", "9.11.2", "1.23", "rank_0.log"],
+            [
+                "1",
+                "simulated:3",
+                "0",
+                "2",
+                "1",
+                "9.11.2",
+                "1.23",
+                "10",
+                "1",
+                "rank_0.log",
+            ],
         )
-        self.assertEqual(
-            PHASE_REPORT_COLUMNS[-4:],
-            ("per_rank_path", "rocksdb_version", "leveldb_version", "source_log"),
+        self.assertEqual(len(PHASE_REPORT_COLUMNS), 53)
+        self.assertNotIn("durability", f_row)
+
+        # Without rankShift (0 or absent), shift detail columns stay empty
+        f_unshifted, _ = self.setRows(
+            rankLogLines(
+                [sampleSuite(f_iterations=1)],
+                BARRIER_HEADER
+                + [" rankShift: 0", " rankShiftNodes: shared", " rankShiftDelay: 60"],
+            )
         )
-        self.assertEqual(len(PHASE_REPORT_COLUMNS), 47)
-        for f_removed in ("durability", "rank_shift", "global_flush"):
-            self.assertNotIn(f_removed, f_row)
+        self.assertEqual(f_unshifted[0]["rank_shift"], "0")
+        for f_col in (
+            "rank_shift_nodes",
+            "rank_shift_self_ranks",
+            "rank_shift_same_host_ranks",
+            "rank_shift_delay_s",
+        ):
+            self.assertEqual(f_unshifted[0][f_col], "")
 
     def testHeaderColumnsEmptyWithoutTheLines(self) -> None:
         f_rows, _ = self.setRows(
             rankLogLines([sampleSuite(f_iterations=1)], BARRIER_HEADER)
         )
-        for f_column in ("per_rank_path", "rocksdb_version", "leveldb_version"):
+        for f_column in (
+            "rank_shift",
+            "rank_shift_nodes",
+            "rank_shift_self_ranks",
+            "rank_shift_same_host_ranks",
+            "per_rank_path",
+            "rocksdb_version",
+            "leveldb_version",
+            "rank_shift_delay_s",
+            "global_flush",
+        ):
             self.assertEqual(f_rows[0][f_column], "")
 
     # ---- set rules ----
@@ -998,9 +1036,9 @@ class PhaseReportTest(unittest.TestCase):
         self.assertTrue(f_raw.startswith(",".join(PHASE_REPORT_COLUMNS) + "\n"))
         self.assertNotIn("\r", f_raw)
         f_table = self.readReport(f_out)
-        self.assertEqual(len(f_table[0]), 47)
+        self.assertEqual(len(f_table[0]), 53)
         self.assertEqual(tuple(f_table[0]), PHASE_REPORT_COLUMNS)
-        self.assertTrue(all(len(f_r) == 47 for f_r in f_table))
+        self.assertTrue(all(len(f_r) == 53 for f_r in f_table))
         f_rows = [dict(zip(f_table[0], f_r)) for f_r in f_table[1:]]
         self.assertEqual(len(f_rows), len(f_sets) * 6)
         f_set_order = []
@@ -1062,7 +1100,7 @@ class PhaseReportTest(unittest.TestCase):
         self.assertEqual(len(f_keys), 8)
         self.assertEqual(len(set(f_keys)), 8)
         self.assertEqual(
-            {f_r[46] for f_r in f_table[1:]}, {"s4/rank_0.log", "s16/rank_0.log"}
+            {f_r[52] for f_r in f_table[1:]}, {"s4/rank_0.log", "s16/rank_0.log"}
         )
 
     def testWriterWritesNothingWithoutRowsAndKeepsAnExistingFile(self) -> None:
