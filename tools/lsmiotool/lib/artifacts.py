@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 import fcntl
 import json
 import os
+import re
 import shutil
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
@@ -505,11 +506,32 @@ class ArtifactLayout:
         self,
         f_point: Union[ScalePoint, str, int],
         f_ordinal: Optional[int] = None,
+        f_combinations: Optional[Sequence[Union[Combination, str]]] = None,
     ) -> Tuple[str, ...]:
+        """Data directories of f_combinations (the planned ones), else of the six
+        standard combinations."""
+        if f_combinations:
+            f_pairs = tuple(self.combinationStripeBlock(f_c) for f_c in f_combinations)
+        else:
+            f_pairs = STANDARD_COMBINATION_TUPLES
         return tuple(
             self.pointDataSubdir(f_point, f_stripe, f_block, f_ordinal)
-            for f_stripe, f_block in STANDARD_COMBINATION_TUPLES
+            for f_stripe, f_block in f_pairs
         )
+
+    _COMBINATION_NAME_RE = re.compile(r"^c(\d+)_b(\d+[KM])$")
+
+    def combinationStripeBlock(
+        self, f_combination: Union[Combination, str]
+    ) -> Tuple[int, str]:
+        """(stripe count, block size) of a Combination or a 'c<stripes>_b<block>'
+        name."""
+        if isinstance(f_combination, Combination):
+            return (f_combination.stripe_count, f_combination.block_size)
+        f_match = self._COMBINATION_NAME_RE.match(self.combinationName(f_combination))
+        if f_match is None:
+            raise ArtifactError(f"Invalid combination name: {f_combination!r}")
+        return (int(f_match.group(1)), f_match.group(2))
 
     def pointWorkDir(
         self,
@@ -838,8 +860,11 @@ class ArtifactStore:
         os.makedirs(self.m_layout.pointLogsDir(f_point, f_ordinal), exist_ok=True)
         os.makedirs(self.m_layout.pointWorkDir(f_point, f_ordinal), exist_ok=True)
 
-        # 2. Six standard data directories
-        for f_data_dir in self.m_layout.pointAllDataSubdirs(f_point, f_ordinal):
+        # 2. Data directories of the planned combinations (the six standard ones when
+        # none are given; fewer off Lustre)
+        for f_data_dir in self.m_layout.pointAllDataSubdirs(
+            f_point, f_ordinal, f_combinations
+        ):
             os.makedirs(f_data_dir, exist_ok=True)
 
         # 3. Combinations and combination work and log directories
@@ -894,6 +919,8 @@ class ArtifactStore:
         self,
         f_point: Union[ScalePoint, str, int],
         f_ordinal: Optional[int] = None,
+        *,
+        f_combinations: Optional[Sequence[Union[Combination, str]]] = None,
     ) -> None:
         """Safely clean up incomplete point preparation without touching run root, logs, or results."""
         if isinstance(f_point, str) and (
@@ -971,7 +998,9 @@ class ArtifactStore:
         # Re-create empty work and data directories
         os.makedirs(f_work_dir, exist_ok=True)
         os.makedirs(f_data_dir, exist_ok=True)
-        for f_subdir in self.m_layout.pointAllDataSubdirs(f_point, f_ordinal):
+        for f_subdir in self.m_layout.pointAllDataSubdirs(
+            f_point, f_ordinal, f_combinations
+        ):
             os.makedirs(f_subdir, exist_ok=True)
 
     def getControlLock(self) -> ControlLock:

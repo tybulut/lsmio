@@ -73,8 +73,9 @@ class ManifestTest(unittest.TestCase):
         """Assert 2-space indentation, sorted keys, newline termination, and exact roundtrip."""
         # 1. Test across different targets, scales, storage classes, and profiles
         f_test_configs = [
-            ("ior", "local", False, "BASE", self.m_viking_profile),
-            ("lsmio", "bake", True, "NATIVE", self.m_viking2_profile),
+            # ssd only where the ssd root differs from the hdd root (not VIKING2)
+            ("ior", "local", True, "BASE", self.m_viking_profile),
+            ("lsmio", "bake", False, "NATIVE", self.m_viking2_profile),
             ("lmp", "small", False, "LSMIO", self.m_isambard_profile),
             ("ior", "large", True, "HDF5", self.m_archer2_profile),
             ("lsmio", "local", False, "ROCKSDB", self.m_dev_profile),

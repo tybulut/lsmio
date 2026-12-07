@@ -32,6 +32,7 @@ import copy
 import io
 import json
 import os
+from typing import Any, List
 import unittest
 from unittest.mock import patch
 
@@ -400,6 +401,97 @@ class RunPlanTest(unittest.TestCase):
         self.assertEqual(f_pt_large.select_chunks, 64)
         self.assertEqual(f_pt_large.ncpus, 4)
         self.assertEqual(f_pt_large.mpiprocs, 4)
+
+    def testNonLustreSlurmWalltimeScalesWithPlannedCombinations(self) -> None:
+        """Off Lustre (Cirrus) 3 of the 6 combinations run, so the per-run part of every
+        slurm_nodes walltime is halved (rounded up); the 2-hour base stays, and Lustre
+        sites keep their walltime."""
+        f_cirrus = self.m_registry.getProfile("CIRRUS")
+        self.assertEqual(RunPlanner.combinationHours(5, f_cirrus), 3)
+        self.assertEqual(RunPlanner.combinationHours(5, self.m_archer2_profile), 5)
+        self.assertEqual(RunPlanner.combinationHours(0, f_cirrus), 0)
+
+        def walltimes(f_req: RunRequest, f_profile: Any) -> List[str]:
+            f_plan = RunPlanner.createPlan(f_req, f_profile)
+            return [f_sp.walltime for f_sp in f_plan.scheduled_points]
+
+        # Plain: 2 + nodes // 3 -> 2 + ceil((64 // 3) / 2) = 13 at 64 nodes
+        # (23 on a Lustre site)
+        self.assertEqual(
+            walltimes(RunRequest("ior", "large"), f_cirrus)[-1], "13:00:00"
+        )
+        self.assertEqual(walltimes(RunRequest("ior", "local"), f_cirrus), ["02:00:00"])
+        self.assertEqual(
+            walltimes(RunRequest("ior", "large", f_fast=True), f_cirrus)[-1],
+            "06:00:00",
+        )
+
+        # Backends: 2 + 4 backends x max(1, nodes // 3), the product halved
+        f_backends = RunRequest("lsmio", "small", f_mode="backends")
+        f_cirrus_backends = RunPlanner.createPlan(f_backends, f_cirrus)
+        self.assertEqual(f_cirrus_backends.scheduled_points[0].walltime, "04:00:00")
+        self.assertEqual(f_cirrus_backends.scheduled_points[-1].walltime, "34:00:00")
+        self.assertEqual(f_cirrus_backends.scheduled_points[-1].qos, "long")
+        self.assertEqual(walltimes(f_backends, self.m_archer2_profile)[0], "06:00:00")
+
+        # Variants: 2 + 2 hours per run (baseline + 2 variants), the 6 hours halved
+        for f_versioned in (False, True):
+            f_variants = RunRequest(
+                "lsmio",
+                "variants",
+                f_variants=("vsort", "btree"),
+                f_versioned=f_versioned,
+            )
+            self.assertEqual(walltimes(f_variants, f_cirrus)[0], "05:00:00")
+            self.assertEqual(
+                walltimes(f_variants, self.m_archer2_profile)[0], "08:00:00"
+            )
+
+        # epocpp: the per-point table (12 hours small, 36 at 64 nodes large) halved
+        self.assertEqual(
+            walltimes(RunRequest("epocpp", "small"), f_cirrus)[0], "06:00:00"
+        )
+        self.assertEqual(
+            walltimes(RunRequest("epocpp", "small", f_fast=True), f_cirrus)[0],
+            "03:00:00",
+        )
+        self.assertEqual(
+            walltimes(RunRequest("epocpp", "large"), f_cirrus)[-1], "18:00:00"
+        )
+        self.assertEqual(
+            walltimes(RunRequest("epocpp", "small"), self.m_archer2_profile)[0],
+            "12:00:00",
+        )
+
+    def testSsdRefusedWhereSsdRootIsHddRoot(self) -> None:
+        """--ssd is refused before any source is called on a site whose ssd root is its
+        hdd root (Cirrus, Viking2, DEV), and accepted where the roots differ."""
+        f_calls: List[str] = []
+
+        def source() -> str:
+            f_calls.append("called")
+            return "run-20261207T000000Z-0123456789ab"
+
+        for f_name in ("CIRRUS", "VIKING2", "DEV"):
+            with self.subTest(site=f_name):
+                with self.assertRaisesRegex(
+                    PlanValidationError, r"--ssd is not supported on site"
+                ):
+                    RunPlanner.createPlan(
+                        RunRequest("ior", "local", f_ssd=True),
+                        self.m_registry.getProfile(f_name),
+                        f_run_id_source=source,
+                    )
+        self.assertEqual(f_calls, [])
+
+        f_plan = RunPlanner.createPlan(
+            RunRequest("ior", "local", f_ssd=True), self.m_archer2_profile
+        )
+        self.assertTrue(f_plan.request.ssd)
+        f_hdd_plan = RunPlanner.createPlan(
+            RunRequest("ior", "local"), self.m_registry.getProfile("CIRRUS")
+        )
+        self.assertFalse(f_hdd_plan.request.ssd)
 
     def testCorrelationTokenFormatAndUniqueness(self) -> None:
         """Assert correlation tokens must match ^lm-[0-9a-f]{24}$ and be unique per point."""

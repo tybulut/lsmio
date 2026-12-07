@@ -377,6 +377,57 @@ class ArtifactStoreTest(unittest.TestCase):
         with self.assertRaises(CleanupForbiddenError):
             f_store.cleanupIncompletePreparation(f_point)
 
+    def testPlannedCombinationsLimitDataDirectories(self) -> None:
+        """Only the planned combinations get data directories (no empty c16 ones off
+        Lustre), by Combination or by name; preparation cleanup recreates the same
+        set."""
+        f_store = ArtifactStore(self.m_temp_dir, "run-planned-data-dirs")
+        f_store.allocateRun()
+        f_layout = f_store.layout
+        f_point = "00-tasks-1"
+        f_planned = tuple(
+            Combination(
+                f_processes=4,
+                f_block_size=f_block,
+                f_stripe_count=4,
+                f_block_bytes=f_bytes,
+                f_key_count=f_keys,
+                f_segment_count=f_segments,
+            )
+            for f_block, f_bytes, f_keys, f_segments in (
+                ("1M", 1048576, 2048, 1024),
+                ("64K", 65536, 32768, 16384),
+                ("8M", 8388608, 256, 128),
+            )
+        )
+        f_expected = tuple(
+            f_layout.pointDataSubdir(f_point, 4, f_block)
+            for f_block in ("1M", "64K", "8M")
+        )
+        self.assertEqual(
+            f_layout.pointAllDataSubdirs(f_point, f_combinations=f_planned), f_expected
+        )
+        self.assertEqual(
+            f_layout.pointAllDataSubdirs(
+                f_point, f_combinations=("c4_b1M", "c4_b64K", "c4_b8M")
+            ),
+            f_expected,
+        )
+        self.assertEqual(len(f_layout.pointAllDataSubdirs(f_point)), 6)
+        with self.assertRaisesRegex(ArtifactError, "Invalid combination name"):
+            f_layout.pointAllDataSubdirs(f_point, f_combinations=("stripe4",))
+
+        f_store.preparePoint(f_point, f_planned)
+        f_c16 = os.path.join(f_layout.pointDataDir(f_point), "c16")
+        for f_dir in f_expected:
+            self.assertTrue(os.path.isdir(f_dir))
+        self.assertFalse(os.path.exists(f_c16))
+
+        f_store.cleanupIncompletePreparation(f_point, f_combinations=f_planned)
+        for f_dir in f_expected:
+            self.assertTrue(os.path.isdir(f_dir))
+        self.assertFalse(os.path.exists(f_c16))
+
     def testCombinationScopedRankAndLogPathsAndContainment(self) -> None:
         """Tests that combination-scoped rank claim, result, and log paths are exact and contained."""
         f_run_id = "run-combo-scoped-paths"
