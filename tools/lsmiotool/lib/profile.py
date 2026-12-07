@@ -65,6 +65,7 @@ class ProfileRecord:
         "m_lustre_pools",
         "m_srun_mpi",
         "m_lustre",
+        "m_exclusive",
         "_frozen",
     )
 
@@ -85,6 +86,7 @@ class ProfileRecord:
         f_lustre_pools: Dict[str, Optional[str]],
         f_srun_mpi: Optional[str] = None,
         f_lustre: bool = True,
+        f_exclusive: bool = False,
     ) -> None:
         super().__setattr__("m_name", f_name)
         super().__setattr__("m_scheduler", f_scheduler)
@@ -101,6 +103,7 @@ class ProfileRecord:
         super().__setattr__("m_lustre_pools", dict(copy.deepcopy(f_lustre_pools)))
         super().__setattr__("m_srun_mpi", f_srun_mpi)
         super().__setattr__("m_lustre", f_lustre)
+        super().__setattr__("m_exclusive", f_exclusive)
         super().__setattr__("_frozen", True)
 
     def __setattr__(self, f_key: str, f_value: Any) -> None:
@@ -175,9 +178,13 @@ class ProfileRecord:
     def lustre(self) -> bool:
         return self.m_lustre
 
+    @property
+    def exclusive(self) -> bool:
+        return self.m_exclusive
+
     def toDict(self) -> Dict[str, Any]:
         """Convert record to canonical dictionary structure (srun_mpi only when set,
-        lustre only when false)."""
+        lustre only when false, exclusive only when true)."""
         f_out: Dict[str, Any] = {
             "scheduler": self.m_scheduler,
             "launcher": self.m_launcher,
@@ -196,6 +203,8 @@ class ProfileRecord:
             f_out["srun_mpi"] = self.m_srun_mpi
         if not self.m_lustre:
             f_out["lustre"] = False
+        if self.m_exclusive:
+            f_out["exclusive"] = True
         return f_out
 
 
@@ -280,8 +289,10 @@ class ProfileLoader:
     # srun_mpi: the srun --mpi plugin type (e.g. "pmix"), which overrides a module's
     # SLURM_MPI_TYPE; absent or null leaves srun to the environment and the cluster default.
     # lustre: false when the benchmark roots are not Lustre (no lfs setstripe, one stripe
-    # count); absent means true
-    _OPTIONAL_PROFILE_KEYS: Set[str] = {"srun_mpi", "lustre"}
+    # count); absent means true.
+    # exclusive: true writes #SBATCH --exclusive (Cirrus rejects --nodes without it);
+    # Slurm sites only, absent means false
+    _OPTIONAL_PROFILE_KEYS: Set[str] = {"srun_mpi", "lustre", "exclusive"}
     _REQUIRED_ROOT_KEYS: Set[str] = {"hdd", "ssd"}
     _REQUIRED_EXECUTABLE_KEYS: Set[str] = {
         "ior",
@@ -457,6 +468,19 @@ class ProfileLoader:
         if not isinstance(f_lustre, bool):
             raise ProfileSchemaError(
                 f"Profile '{f_site_name}'.lustre must be a boolean, got: {f_lustre!r}"
+            )
+
+        # exclusive (optional, default false; a Slurm option, so Slurm sites only)
+        f_exclusive = f_site_dict.get("exclusive", False)
+        if not isinstance(f_exclusive, bool):
+            raise ProfileSchemaError(
+                f"Profile '{f_site_name}'.exclusive must be a boolean, "
+                f"got: {f_exclusive!r}"
+            )
+        if f_exclusive and f_scheduler != "slurm":
+            raise ProfileSchemaError(
+                f"Profile '{f_site_name}'.exclusive is set but the scheduler is "
+                f"{f_scheduler!r}"
             )
 
         # certification
@@ -648,4 +672,5 @@ class ProfileLoader:
             f_lustre_pools=f_lustre_pools,
             f_srun_mpi=f_srun_mpi,
             f_lustre=f_lustre,
+            f_exclusive=f_exclusive,
         )

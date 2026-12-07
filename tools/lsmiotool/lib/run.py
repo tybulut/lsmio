@@ -1725,15 +1725,20 @@ class RunPlanner:
                 f"Allowed setups: {sorted(cls.ALLOWED_SETUPS[f_target])}"
             )
 
-        # 3b. --ssd where the ssd root is the hdd root would only repeat the hdd run
+        # 3b. --ssd where ssd is hdd (same root and same Lustre pool) would only repeat
+        # the hdd run; Viking2 shares the root but stripes ssd onto its flash pool
         if f_request.ssd:
             f_hdd_root = f_profile.getBenchmarkRoot(StorageClass.HDD)
             f_ssd_root = f_profile.getBenchmarkRoot(StorageClass.SSD)
-            if os.path.normpath(f_hdd_root) == os.path.normpath(f_ssd_root):
+            if os.path.normpath(f_hdd_root) == os.path.normpath(
+                f_ssd_root
+            ) and f_profile.getLustrePool(StorageClass.HDD) == f_profile.getLustrePool(
+                StorageClass.SSD
+            ):
                 raise PlanValidationError(
                     f"--ssd is not supported on site '{f_profile.name}': its ssd "
-                    f"benchmark root is its hdd root ({f_hdd_root}), so an ssd run "
-                    "would repeat the hdd run; run without --ssd"
+                    f"benchmark root and Lustre pool are its hdd ones ({f_hdd_root}), "
+                    "so an ssd run would repeat the hdd run; run without --ssd"
                 )
 
         # 4. Resource policy lookup
@@ -2358,8 +2363,8 @@ class ManifestSerializer:
         "lustre_pools",
     }
     # srun_mpi: srun --mpi type, written only when the site profile sets it; lustre:
-    # written only when false
-    OPTIONAL_SITE_KEYS: Set[str] = {"srun_mpi", "lustre"}
+    # written only when false; exclusive: written only when true
+    OPTIONAL_SITE_KEYS: Set[str] = {"srun_mpi", "lustre", "exclusive"}
     REQUIRED_BENCHMARK_ROOT_KEYS: Set[str] = {"hdd", "ssd"}
     REQUIRED_LUSTRE_POOL_KEYS: Set[str] = {"hdd", "ssd"}
     REQUIRED_RESOURCE_SHAPES: Set[str] = {"small", "large"}
@@ -2940,6 +2945,13 @@ class ManifestSerializer:
                 f"site.lustre must be a boolean, got: {f_site_lustre!r}"
             )
 
+        # Validate exclusive (optional, written only when true; older manifests lack it)
+        f_site_exclusive = f_site_raw.get("exclusive", False)
+        if not isinstance(f_site_exclusive, bool):
+            raise ManifestValidationError(
+                f"site.exclusive must be a boolean, got: {f_site_exclusive!r}"
+            )
+
         # Validate executables
         f_ex_raw = f_site_raw["executables"]
         if not isinstance(f_ex_raw, dict):
@@ -3113,6 +3125,7 @@ class ManifestSerializer:
                 f_cancellation=f_cancellation,
                 f_lustre_pools=f_l_pools,
                 f_lustre=f_site_lustre,
+                f_exclusive=f_site_exclusive,
             )
         except Exception as f_err:
             raise ManifestValidationError(f"Invalid site profile: {f_err}")
@@ -4268,6 +4281,7 @@ class RunOrchestrator:
             f_cancellation=f_profile.cancellation,
             f_lustre_pools=f_profile.lustre_pools,
             f_lustre=f_profile.lustre,
+            f_exclusive=f_profile.exclusive,
         )
 
     @staticmethod

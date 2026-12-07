@@ -463,31 +463,48 @@ class RunPlanTest(unittest.TestCase):
             "12:00:00",
         )
 
-    def testSsdRefusedWhereSsdRootIsHddRoot(self) -> None:
-        """--ssd is refused before any source is called on a site whose ssd root is its
-        hdd root (Cirrus, Viking2, DEV), and accepted where the roots differ."""
+    def testSsdRefusedWhereSsdIsHdd(self) -> None:
+        """--ssd is refused before any source is called on a site whose ssd root and
+        Lustre pool are its hdd ones (Cirrus, DEV), and accepted where either differs:
+        Viking2 shares the root but stripes ssd onto scratch.flash, ARCHER2 has its own
+        ssd root."""
         f_calls: List[str] = []
 
         def source() -> str:
             f_calls.append("called")
             return "run-20261207T000000Z-0123456789ab"
 
-        for f_name in ("CIRRUS", "VIKING2", "DEV"):
+        for f_name, f_root in (
+            ("CIRRUS", "/epccfs/e281/e281/alice/benchmark"),
+            ("DEV", "/home/alice/.lsmio-dev/benchmark"),
+        ):
             with self.subTest(site=f_name):
-                with self.assertRaisesRegex(
-                    PlanValidationError, r"--ssd is not supported on site"
-                ):
+                with self.assertRaises(PlanValidationError) as f_ctx:
                     RunPlanner.createPlan(
                         RunRequest("ior", "local", f_ssd=True),
                         self.m_registry.getProfile(f_name),
                         f_run_id_source=source,
                     )
+                self.assertEqual(
+                    str(f_ctx.exception),
+                    f"--ssd is not supported on site '{f_name}': its ssd benchmark "
+                    f"root and Lustre pool are its hdd ones ({f_root}), so an ssd "
+                    "run would repeat the hdd run; run without --ssd",
+                )
         self.assertEqual(f_calls, [])
 
-        f_plan = RunPlanner.createPlan(
-            RunRequest("ior", "local", f_ssd=True), self.m_archer2_profile
+        f_viking2 = self.m_viking2_profile
+        self.assertEqual(
+            f_viking2.getBenchmarkRoot("hdd"), f_viking2.getBenchmarkRoot("ssd")
         )
-        self.assertTrue(f_plan.request.ssd)
+        self.assertEqual(f_viking2.getLustrePool("ssd"), "scratch.flash")
+        for f_profile in (f_viking2, self.m_archer2_profile):
+            with self.subTest(site=f_profile.name):
+                f_plan = RunPlanner.createPlan(
+                    RunRequest("ior", "local", f_ssd=True), f_profile
+                )
+                self.assertTrue(f_plan.request.ssd)
+                self.assertIs(f_plan.request.storage, StorageClass.SSD)
         f_hdd_plan = RunPlanner.createPlan(
             RunRequest("ior", "local"), self.m_registry.getProfile("CIRRUS")
         )
@@ -768,13 +785,16 @@ class RunPlanTest(unittest.TestCase):
         )
         self.assertEqual(f_both.request.nodes, (8, 32))
         self.assertEqual([f_sp.nodes for f_sp in f_both.scale_points], [8, 32])
-        f_doc_both = ManifestSerializer.deserialize(ManifestSerializer.serialize(f_both))
+        f_doc_both = ManifestSerializer.deserialize(
+            ManifestSerializer.serialize(f_both)
+        )
         self.assertEqual(f_doc_both.request.nodes, (8, 32))
 
     def testVariantsNodesOutsideScaleRefused(self) -> None:
         """Asserts --nodes 16 on a variants run names the node count and the scale's [8, 32]."""
         with self.assertRaisesRegex(
-            PlanValidationError, r"nodes \[16\] are not in the 'variants' scale.*\[8, 32\]"
+            PlanValidationError,
+            r"nodes \[16\] are not in the 'variants' scale.*\[8, 32\]",
         ):
             RunPlanner.createPlan(
                 RunRequest("lsmio", "variants", f_variants=("legacy",), f_nodes=[16]),

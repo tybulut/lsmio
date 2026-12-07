@@ -731,6 +731,7 @@ class SiteProfile:
         "m_cancellation",
         "m_lustre_pools",
         "m_lustre",
+        "m_exclusive",
         "_frozen",
     )
 
@@ -750,6 +751,7 @@ class SiteProfile:
         f_cancellation: CancellationPolicy,
         f_lustre_pools: Mapping[Union[StorageClass, str], Optional[str]],
         f_lustre: bool = True,
+        f_exclusive: bool = False,
     ) -> None:
         if not isinstance(f_name, str) or not f_name:
             raise SiteResolutionError(
@@ -773,6 +775,10 @@ class SiteProfile:
             )
         if not isinstance(f_lustre, bool):
             raise SiteResolutionError(f"lustre must be a boolean, got: {f_lustre!r}")
+        if not isinstance(f_exclusive, bool):
+            raise SiteResolutionError(
+                f"exclusive must be a boolean, got: {f_exclusive!r}"
+            )
         if not isinstance(f_install_prefix, str) or not f_install_prefix.startswith(
             "/"
         ):
@@ -850,6 +856,7 @@ class SiteProfile:
         super().__setattr__("m_cancellation", f_cancellation)
         super().__setattr__("m_lustre_pools", f_norm_pools)
         super().__setattr__("m_lustre", f_lustre)
+        super().__setattr__("m_exclusive", f_exclusive)
         super().__setattr__("_frozen", True)
 
     def __setattr__(self, f_key: str, f_value: Any) -> None:
@@ -949,6 +956,11 @@ class SiteProfile:
         return self.m_lustre
 
     @property
+    def exclusive(self) -> bool:
+        """True when Slurm jobs ask for whole nodes (#SBATCH --exclusive)."""
+        return self.m_exclusive
+
+    @property
     def requires_credentials(self) -> bool:
         return self.m_scheduler == SchedulerKind.SLURM
 
@@ -977,7 +989,7 @@ class SiteProfile:
 
     def toDict(self) -> Dict[str, Any]:
         """Canonical dictionary (the manifest's site); srun_mpi only when set, lustre only
-        when false."""
+        when false, exclusive only when true."""
         f_out: Dict[str, Any] = {
             "name": self.m_name,
             "scheduler": self.m_scheduler.value,
@@ -1001,6 +1013,8 @@ class SiteProfile:
             f_out["srun_mpi"] = self.m_launcher.srun_mpi
         if not self.m_lustre:
             f_out["lustre"] = False
+        if self.m_exclusive:
+            f_out["exclusive"] = True
         return f_out
 
 
@@ -1375,6 +1389,7 @@ class EnvironmentResolver:
             f_cancellation=f_cancellation,
             f_lustre_pools=f_pools,
             f_lustre=f_record.lustre,
+            f_exclusive=f_record.exclusive,
         )
 
     @classmethod

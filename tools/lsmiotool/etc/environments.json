@@ -389,7 +389,8 @@
           "hdd": null,
           "ssd": null
         },
-        "lustre": false
+        "lustre": false,
+        "exclusive": true
       },
       "ISAMBARD": {
         "scheduler": "pbs",

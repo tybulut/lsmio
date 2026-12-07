@@ -1647,6 +1647,7 @@ class SlurmScriptRenderer(SchedulerScriptRenderer):
     1. #SBATCH --job-name=<job_name>
     2. #SBATCH --ntasks=<tasks>
     3. #SBATCH --nodes=<nodes>
+    3b. #SBATCH --exclusive (only when the site profile sets exclusive: Cirrus)
     4. #SBATCH --ntasks-per-node=<ppn>
     5. Shape fields:
        - small (ppn=1): #SBATCH --ntasks-per-socket=1, #SBATCH --cpus-per-task=1
@@ -1658,7 +1659,8 @@ class SlurmScriptRenderer(SchedulerScriptRenderer):
     10. #SBATCH --mail-type=END,FAIL (enforcing SlurmMailMode.END_FAIL)
     11. Site resource:
         - Viking / Viking2: #SBATCH --mem=16gb
-        - Archer2: #SBATCH --partition=standard, #SBATCH --qos=standard (NO mem directive)
+        - Archer2 / Cirrus: #SBATCH --partition=standard, #SBATCH --qos=standard
+          (NO mem directive)
     12. #SBATCH --output=<output_path>
     13. #SBATCH --error=<error_path>
     Followed immediately by 'set -euo pipefail', one-time ModuleSetup.render(profile), and POSIX-quoted worker execution tail.
@@ -1761,6 +1763,11 @@ class SlurmScriptRenderer(SchedulerScriptRenderer):
 
         # 3. nodes
         f_directives.append(f"#SBATCH --nodes={f_nodes}")
+
+        # 3b. Whole nodes when the site asks for them (Cirrus rejects --nodes without
+        # --exclusive); read defensively, as tests pass stand-in profiles
+        if getattr(f_profile, "exclusive", False) is True:
+            f_directives.append("#SBATCH --exclusive")
 
         # 4. ntasks-per-node
         f_directives.append(f"#SBATCH --ntasks-per-node={f_ppn}")

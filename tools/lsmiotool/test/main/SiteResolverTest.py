@@ -794,6 +794,208 @@ class SiteResolverTest(unittest.TestCase):
             ).lustre
         )
 
+    def testSiteProfileExclusiveFlag(self) -> None:
+        """exclusive is a bool (default false), carried from the record, and written by
+        toDict only when true; the resolved Cirrus profile sets it."""
+        f_cirrus = EnvironmentResolver.resolveProfile(
+            "CIRRUS", f_user="alice", f_home="/home/e281/e281/alice"
+        )
+        self.assertIs(f_cirrus.exclusive, True)
+        self.assertIs(f_cirrus.toDict()["exclusive"], True)
+        f_viking2 = EnvironmentResolver.resolveProfile(
+            "VIKING2", f_user="alice", f_home="/home/alice"
+        )
+        self.assertIs(f_viking2.exclusive, False)
+        self.assertNotIn("exclusive", f_viking2.toDict())
+
+        def rebuilt(**f_kw: Any) -> SiteProfile:
+            return SiteProfile(
+                f_name=f_viking2.name,
+                f_scheduler=f_viking2.scheduler,
+                f_launcher=f_viking2.launcher,
+                f_certification=f_viking2.certification,
+                f_test_only=f_viking2.test_only,
+                f_benchmark_roots=f_viking2.benchmark_roots,
+                f_install_prefix=f_viking2.install_prefix,
+                f_executables=f_viking2.executables,
+                f_modules=f_viking2.modules,
+                f_resources=f_viking2.resources,
+                f_rank_identity=f_viking2.rank_identity,
+                f_cancellation=f_viking2.cancellation,
+                f_lustre_pools=f_viking2.lustre_pools,
+                **f_kw,
+            )
+
+        self.assertIs(rebuilt().exclusive, False)
+        self.assertNotIn("exclusive", rebuilt(f_exclusive=False).toDict())
+        f_on = rebuilt(f_exclusive=True)
+        self.assertIs(f_on.exclusive, True)
+        self.assertEqual(f_on.toDict(), dict(f_viking2.toDict(), exclusive=True))
+        for f_bad in ("true", 1, None):
+            with self.subTest(f_bad=repr(f_bad)):
+                with self.assertRaises(SiteResolutionError) as f_ctx:
+                    rebuilt(f_exclusive=f_bad)
+                self.assertEqual(
+                    str(f_ctx.exception),
+                    f"exclusive must be a boolean, got: {f_bad!r}",
+                )
+
+    def testSiteProfileRegistryAndResolutionErrorPaths(self) -> None:
+        """The registry's accessors, and every rejection resolveProfile, the template
+        expansion and SiteProfile make, with their exact messages."""
+        f_vk = self._vikingProfile()
+
+        # SiteProfile: non-bool lustre, unknown resource shape
+        def siteProfile(**f_kw: Any) -> SiteProfile:
+            f_args: dict[str, Any] = {
+                "f_name": f_vk.name,
+                "f_scheduler": f_vk.scheduler,
+                "f_launcher": f_vk.launcher,
+                "f_certification": f_vk.certification,
+                "f_test_only": f_vk.test_only,
+                "f_benchmark_roots": f_vk.benchmark_roots,
+                "f_install_prefix": f_vk.install_prefix,
+                "f_executables": f_vk.executables,
+                "f_modules": f_vk.modules,
+                "f_resources": f_vk.resources,
+                "f_rank_identity": f_vk.rank_identity,
+                "f_cancellation": f_vk.cancellation,
+                "f_lustre_pools": f_vk.lustre_pools,
+            }
+            f_args.update(f_kw)
+            return SiteProfile(**f_args)
+
+        with self.assertRaises(SiteResolutionError) as f_ctx:
+            siteProfile(f_lustre="no")
+        self.assertEqual(str(f_ctx.exception), "lustre must be a boolean, got: 'no'")
+        with self.assertRaises(SiteResolutionError) as f_ctx:
+            f_vk.getResourcePolicy("huge")
+        self.assertEqual(
+            str(f_ctx.exception), "Resource shape 'huge' not found in profile 'VIKING'"
+        )
+
+        # Registry
+        with self.assertRaises(SiteResolutionError) as f_ctx:
+            SiteProfileRegistry({"VIKING": "not a profile"})  # type: ignore[dict-item]
+        self.assertEqual(
+            str(f_ctx.exception),
+            "Profile 'VIKING' must be a SiteProfile instance, got: 'not a profile'",
+        )
+        f_registry = SiteProfileRegistry({"VIKING": f_vk})
+        self.assertEqual(f_registry.profiles, {"VIKING": f_vk})
+        self.assertIsNot(f_registry.profiles, f_registry.m_profiles)
+        self.assertIs(f_registry["viking"], f_vk)
+        self.assertTrue(f_registry.hasProfile("viking"))
+        self.assertFalse(f_registry.hasProfile("ARCHER2"))
+        self.assertFalse(f_registry.hasProfile(7))  # type: ignore[arg-type]
+        self.assertEqual(f_registry.toDict(), {"VIKING": f_vk.toDict()})
+        with self.assertRaises(SiteResolutionError) as f_ctx:
+            f_registry.getProfile("ARCHER2")
+        self.assertEqual(
+            str(f_ctx.exception), "Profile 'ARCHER2' not found in registry"
+        )
+
+        # Template expansion
+        for f_template, f_message in (
+            ("", "Template path must be a non-empty string, got: ''"),
+            ("/a/{user", "Malformed or unresolved braces in '/a/{user'"),
+            (
+                "rel/{user}",
+                "Resolved path must be absolute and non-escaping: 'rel/alice'",
+            ),
+        ):
+            with self.subTest(f_template=f_template):
+                with self.assertRaises(SiteResolutionError) as f_ctx:
+                    EnvironmentResolver._expandTemplate(f_template, "alice", "/home/a")
+                self.assertEqual(str(f_ctx.exception), f_message)
+
+        # resolveProfile: argument type, USER/HOME fallback, record contents
+        with self.assertRaises(SiteResolutionError) as f_ctx:
+            EnvironmentResolver.resolveProfile(5)  # type: ignore[arg-type]
+        self.assertEqual(
+            str(f_ctx.exception), "Expected ProfileRecord or site name string, got: int"
+        )
+        f_rec = self.m_profile_doc.getProfile("DEV")
+        with patch.dict(os.environ, {"USER": "envuser", "HOME": "/home/envuser"}):
+            f_from_env = EnvironmentResolver.resolveProfile(f_rec)
+        self.assertEqual(
+            f_from_env.benchmark_roots["hdd"], "/home/envuser/.lsmio-dev/benchmark"
+        )
+        for f_var, f_message in (
+            (
+                "USER",
+                (
+                    "USER environment variable or explicit f_user argument is "
+                    "required for profile resolution"
+                ),
+            ),
+            (
+                "HOME",
+                (
+                    "HOME environment variable or explicit f_home argument is "
+                    "required for profile resolution"
+                ),
+            ),
+        ):
+            f_env = {"USER": "envuser", "HOME": "/home/envuser"}
+            f_env[f_var] = ""
+            with self.subTest(f_var=f_var):
+                with (
+                    patch.dict(os.environ, f_env),
+                    self.assertRaises(SiteResolutionError) as f_ctx,
+                ):
+                    EnvironmentResolver.resolveProfile(f_rec)
+                self.assertEqual(str(f_ctx.exception), f_message)
+
+        def record(f_base: str, **f_changes: Any) -> ProfileRecord:
+            f_dict = self.m_profile_doc.getProfile(f_base).toDict()
+            f_dict.update(f_changes)
+            return ProfileRecord(
+                f_name=f_base, **{f"f_{f_k}": f_v for f_k, f_v in f_dict.items()}
+            )
+
+        def resolve(f_record: ProfileRecord) -> SiteProfile:
+            return EnvironmentResolver.resolveProfile(
+                f_record, f_user="alice", f_home="/home/alice"
+            )
+
+        self.assertIs(
+            resolve(record("DEV", certification="certified")).certification,
+            CertificationState.CERTIFIED,
+        )
+        f_dev_resources = self.m_profile_doc.getProfile("DEV").resources
+        f_vk_resources = self.m_profile_doc.getProfile("VIKING").resources
+        for f_record, f_message in (
+            (record("DEV", scheduler="lsf"), "Unknown scheduler kind: 'lsf'"),
+            (
+                record("DEV", certification="draft"),
+                "Unknown certification state: 'draft'",
+            ),
+            (
+                record(
+                    "VIKING",
+                    resources=dict(
+                        f_vk_resources, small=dict(f_vk_resources["small"], mail_mode=3)
+                    ),
+                ),
+                "mail_mode in JSON must be string or None, got: int",
+            ),
+            (
+                record(
+                    "DEV",
+                    resources=dict(
+                        f_dev_resources,
+                        small=dict(f_dev_resources["small"], mail_mode="END,FAIL"),
+                    ),
+                ),
+                "Fake scheduler does not support mail_mode: 'END,FAIL'",
+            ),
+        ):
+            with self.subTest(f_message=f_message):
+                with self.assertRaises(SiteResolutionError) as f_ctx:
+                    resolve(f_record)
+                self.assertEqual(str(f_ctx.exception), f_message)
+
     def testFindAdiosPluginLibrary(self) -> None:
         """findAdiosPluginLibrary finds liblsmio_adios.so/.dylib under <prefix>/lib or returns None."""
         import tempfile
@@ -1064,6 +1266,8 @@ class SiteResolverTest(unittest.TestCase):
             (CancellationPolicy(5, 30), "m_grace_seconds"),
             (self._slurmPolicy(), "m_queue"),
             (ExecutableRegistry(f_vk.executables.toDict()), "m_executables"),
+            (f_vk, "m_name"),
+            (SiteProfileRegistry({"VIKING": f_vk}), "m_profiles"),
         ]
         for f_obj, f_slot in f_rows:
             f_name = type(f_obj).__name__
@@ -1090,6 +1294,8 @@ class SiteResolverTest(unittest.TestCase):
             (CancellationPolicy, "m_grace_seconds", 3),
             (ResourcePolicy, "m_queue", "q"),
             (ExecutableRegistry, "m_executables", {"a": "/a"}),
+            (SiteProfile, "m_name", "S"),
+            (SiteProfileRegistry, "m_profiles", {}),
         ]:
             with self.subTest(f_cls=f_cls.__name__):
                 f_raw = f_cls.__new__(f_cls)
