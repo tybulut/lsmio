@@ -1,2 +1,4 @@
-- Code coverage
-- Minor bug fixes
+- Backward compatible additional details for benchmark runs: telemetry for various phases of writes and reads
+- RocksDB pinned to 9.11.2 and LevelDB RTTI/Snappy build fixes, plus ARCHER2 and fast-fail build.sh improvements
+- Cirrus support
+- Minor bug and flaky tests fixes

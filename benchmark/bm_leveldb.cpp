@@ -28,8 +28,11 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <leveldb/db.h>
+
 #include <iostream>
 #include <lsmio/manager/store/store_ldb.hpp>
+#include <string>
 
 #include "bm_base.hpp"
 
@@ -41,7 +44,7 @@ class BMLeveldb : public BMBase {
         return _lc->get(key, value);
     }
 
-    bool doWrite(const std::string& key, const std::string& value) override {
+    bool doWrite(const std::string &key, const std::string &value) override {
         return _lc->put(key, value, lsmio::gConfigLSMIO.alwaysFlush);
     }
 
@@ -57,17 +60,24 @@ class BMLeveldb : public BMBase {
         return true;
     }
 
-    // writeCleanup(): Skipped as LSM stores support concurrent R/W open (unlike ADIOS2 baseline).
+    // The writer store is closed and deleted here, so the reader never meets an open writer
+    // (INV-9).
+    int writeCleanup() override {
+        delete _lc;
+        _lc = nullptr;
+        return 0;
+    }
 
-    // close/open() is not needed for LSM store, but put in-place for safety as below is not measured in benchmarking anyway.
+    // LevelDB has no read-only open, so the reader opens read-write.
     int readPrepare(bool opt) override {
-        if (_lc) {
-            delete _lc;
-            _lc = nullptr;
-        }
         _lc = new lsmio::LSMIOStoreLDB(
             genDBPath(lsmio::gConfigLSMIO.alwaysFlush, lsmio::gConfigLSMIO.useBloomFilter), false);
         return 0;
+    }
+
+    std::string engineHeaderLines() const override {
+        return std::string(" leveldbVersion: ") + std::to_string(leveldb::kMajorVersion) + "." +
+               std::to_string(leveldb::kMinorVersion) + "\n";
     }
 
     int readCleanup() override {
