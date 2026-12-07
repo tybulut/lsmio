@@ -2754,9 +2754,7 @@ class CompareDatasetBuilderTest(unittest.TestCase):
         self.assertEqual(fig.x_categories, ("x", "x-1"))
         self.assertEqual(len(fig.grid), 2)
         self.assertEqual(fig.grid[0][0].title, "Write, 4 stripes / 1M blocks, 8 nodes")
-        self.assertEqual(
-            fig.grid[1][0].title, "Write, 4 stripes / 1M blocks, 32 nodes"
-        )
+        self.assertEqual(fig.grid[1][0].title, "Write, 4 stripes / 1M blocks, 32 nodes")
         f_row8 = fig.grid[0][0].values[0][1]
         f_row32 = fig.grid[1][0].values[0][1]
         self.assertAlmostEqual(f_row8[0], 20.0)  # 120 vs 100 at 8 nodes
@@ -3358,3 +3356,181 @@ class CompareDatasetBuilderTest(unittest.TestCase):
         self.assertIn("small", title)
         self.assertIn("a/backends/small", title)
         self.assertIn("b/backends/small", title)
+
+    def testEpocppUniformBandwidthMetricAcrossFolders(self) -> None:
+        f_new = os.path.join(self.m_base_path, "new", "epocpp", "small")
+        f_old = os.path.join(self.m_base_path, "old", "epocpp", "small")
+        self._epocppArm(
+            os.path.join(f_new, "outputs-epocpp-native-bw"),
+            [
+                {
+                    "N": "2",
+                    "Stripes": "4",
+                    "BlockSize": "1M",
+                    "Metric": "write",
+                    "Best": "1000.0",
+                    "Effective": "600.0",
+                }
+            ],
+        )
+        # Single folder with complete Effective charts Effective MiB/s
+        f_ds_eff = CompareDatasetBuilder(
+            self._request("epocpp", [f_new], f_metrics=("write",))
+        ).build()
+        self.assertEqual(f_ds_eff.pngs[0].figure.grid[0][0].y_label, "Effective MiB/s")
+        self.assertEqual(f_ds_eff.pngs[0].figure.grid[0][0].values, ((0, (600.0,)),))
+        f_ds_eff_comb = CompareDatasetBuilder(
+            self._request("epocpp", [f_new], f_metrics=("write",), f_by="combinations")
+        ).build()
+        self.assertEqual(
+            f_ds_eff_comb.pngs[0].figure.grid[0][0].y_label, "Effective MiB/s"
+        )
+
+        # Comparing against a Best-only folder falls back uniformly to Best and warns
+        self._epocppArm(
+            os.path.join(f_old, "outputs-epocpp-native-bw"),
+            [
+                {
+                    "N": "2",
+                    "Stripes": "4",
+                    "BlockSize": "1M",
+                    "Metric": "write",
+                    "Best": "950.0",
+                }
+            ],
+        )
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            f_ds_mix = CompareDatasetBuilder(
+                self._request("epocpp", [f_old, f_new], f_metrics=("write",))
+            ).build()
+        f_panel = f_ds_mix.pngs[0].figure.grid[0][0]
+        self.assertEqual(f_panel.y_label, "Max MiB/s")
+        self.assertEqual(
+            [f_vals for _, f_vals in f_panel.values], [(950.0,), (1000.0,)]
+        )
+        self.assertTrue(
+            any("Effective is missing" in f_c.args[0] for f_c in f_warn.call_args_list)
+        )
+
+        # Selection-scoped resolution: unselected metrics/nodes lacking Effective do not demote
+        f_sel = os.path.join(self.m_base_path, "sel", "epocpp", "small")
+        self._epocppArm(
+            os.path.join(f_sel, "outputs-epocpp-native"),
+            [
+                {
+                    "N": "2",
+                    "Stripes": "4",
+                    "BlockSize": "1M",
+                    "Metric": "runtime",
+                    "Best": "1.25",
+                }
+            ],
+        )
+        self._epocppArm(
+            os.path.join(f_sel, "outputs-epocpp-native-bw"),
+            [
+                {
+                    "N": "2",
+                    "Stripes": "4",
+                    "BlockSize": "1M",
+                    "Metric": "write",
+                    "Best": "1000.0",
+                    "Effective": "600.0",
+                },
+                {
+                    "N": "4",
+                    "Stripes": "4",
+                    "BlockSize": "1M",
+                    "Metric": "write",
+                    "Best": "1800.0",
+                },
+                {
+                    "N": "2",
+                    "Stripes": "4",
+                    "BlockSize": "1M",
+                    "Metric": "read",
+                    "Best": "900.0",
+                },
+            ],
+        )
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            f_ds_sel = CompareDatasetBuilder(
+                self._request(
+                    "epocpp",
+                    [f_sel],
+                    f_metrics=("write",),
+                    f_nodes=(2,),
+                    f_style="bars",
+                )
+            ).build()
+        self.assertEqual(f_ds_sel.pngs[0].figure.grid[0][0].y_label, "Effective MiB/s")
+        self.assertEqual(f_ds_sel.pngs[0].figure.grid[0][0].values, ((0, (600.0,)),))
+        self.assertEqual(f_warn.call_args_list, [])
+
+        # Runtime-only and failing selections never emit spurious bandwidth fallback warnings
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            CompareDatasetBuilder(
+                self._request("epocpp", [f_sel], f_metrics=("runtime",))
+            ).build()
+        self.assertFalse(
+            any("Effective is missing" in f_c.args[0] for f_c in f_warn.call_args_list)
+        )
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            with self.assertRaises(CompareSelectionError):
+                CompareDatasetBuilder(
+                    self._request(
+                        "epocpp", [f_sel], f_metrics=("write",), f_stripes=(16,)
+                    )
+                ).build()
+        self.assertFalse(
+            any("Effective is missing" in f_c.args[0] for f_c in f_warn.call_args_list)
+        )
+
+        # All-empty failed sibling arm does not demote a healthy Effective arm to Best
+        f_fail_sib = os.path.join(self.m_base_path, "failsib", "epocpp", "small")
+        self._epocppArm(
+            os.path.join(f_fail_sib, "outputs-epocpp-native-bw"),
+            [
+                {
+                    "N": "2",
+                    "Stripes": "4",
+                    "BlockSize": "1M",
+                    "Metric": "write",
+                    "Best": "1000.0",
+                    "Effective": "600.0",
+                }
+            ],
+        )
+        self._epocppArm(
+            os.path.join(f_fail_sib, "outputs-epocpp-posix-bw"),
+            [
+                {
+                    "N": "2",
+                    "Stripes": "4",
+                    "BlockSize": "1M",
+                    "Metric": "write",
+                    "Best": "",
+                    "Effective": "",
+                }
+            ],
+        )
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            f_ds_sib = CompareDatasetBuilder(
+                self._request("epocpp", [f_fail_sib], f_metrics=("write",))
+            ).build()
+        self.assertEqual(f_ds_sib.pngs[0].figure.grid[0][0].y_label, "Effective MiB/s")
+        f_by_label = {
+            f_ds_sib.pngs[0].figure.series[f_s_idx].label: f_vals
+            for f_s_idx, f_vals in f_ds_sib.pngs[0].figure.grid[0][0].values
+        }
+        self.assertEqual(f_by_label["epocpp-native-bw"], (600.0,))
+        self.assertTrue(math.isnan(f_by_label["epocpp-posix-bw"][0]))
+        self.assertFalse(
+            any("Effective is missing" in f_c.args[0] for f_c in f_warn.call_args_list)
+        )
+        self.assertTrue(
+            any(
+                "1 broken value(s) drawn as gaps" in f_c.args[0]
+                for f_c in f_warn.call_args_list
+            )
+        )

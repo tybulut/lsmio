@@ -331,9 +331,7 @@ def armReportRows(f_arm_dir: str) -> List[List[str]]:
                     if f_e is not None
                 ]
                 f_eff = max(f_rates) if f_rates else None
-                f_eff_mean = (
-                    math.fsum(f_rates) / len(f_rates) if f_rates else None
-                )
+                f_eff_mean = math.fsum(f_rates) / len(f_rates) if f_rates else None
                 f_eff_worst = min(f_rates) if f_rates else None
                 f_rows.append(
                     f_common
@@ -491,10 +489,10 @@ def writeCostReport(f_scale_dir: str) -> Optional[str]:
 def timeSeries(
     f_arm_dir: str, f_metric: str, f_stripes: int, f_bs: str
 ) -> Tuple[List[int], List[float]]:
-    """(node counts, values) of an arm's metric: Effective (or Best when a legacy log has no
-    per-dump rows) of 'write'/'read' (bandwidth arms), Best of 'runtime' (wall-time arms), or
-    'cost' (wall-time backend arms, from the scale's epocpp-cost.csv); empty when the arm has
-    no such metric."""
+    """(node counts, values) of an arm's metric: Effective (when every point of the
+    series has it, otherwise Best across the whole series) of 'write'/'read' (bandwidth
+    arms), Best of 'runtime' (wall-time arms), or 'cost' (wall-time backend arms, from
+    the scale's epocpp-cost.csv); empty when the arm has no such metric."""
     f_points: Dict[int, float] = {}
     if f_metric == "cost":
         f_arm = os.path.basename(os.path.normpath(f_arm_dir))[len("outputs-epocpp-") :]
@@ -512,18 +510,20 @@ def timeSeries(
     else:
         f_path = os.path.join(f_arm_dir, ARM_REPORT_FILE)
         if os.path.isfile(f_path):
-            for f_r in readReport(f_path):
-                if (
-                    f_r["Metric"] == f_metric
-                    and int(f_r["Stripes"]) == f_stripes
-                    and f_r["BlockSize"] == f_bs
-                ):
-                    f_eff = (f_r.get("Effective") or "").strip()
-                    f_val = (
-                        f_eff
-                        if f_metric in ("write", "read") and f_eff
-                        else f_r["Best"]
-                    )
-                    f_points[int(f_r["N"])] = float(f_val)
+            f_matched = [
+                f_r
+                for f_r in readReport(f_path)
+                if f_r["Metric"] == f_metric
+                and int(f_r["Stripes"]) == f_stripes
+                and f_r["BlockSize"] == f_bs
+            ]
+            f_col = (
+                "Effective"
+                if f_metric in ("write", "read")
+                and all((f_r.get("Effective") or "").strip() for f_r in f_matched)
+                else "Best"
+            )
+            for f_r in f_matched:
+                f_points[int(f_r["N"])] = float(f_r[f_col])
     f_nodes = sorted(f_points)
     return f_nodes, [f_points[f_n] for f_n in f_nodes]
