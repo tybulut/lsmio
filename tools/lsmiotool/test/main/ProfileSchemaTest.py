@@ -666,7 +666,11 @@ class ProfileSchemaTest(unittest.TestCase):
                     f_value,
                     f"Profile '{f_site}'.lustre must be a boolean, got: {f_value!r}",
                 )
-                for f_site, f_value in (("CIRRUS", "false"), ("VIKING2", 0), ("DEV", None))
+                for f_site, f_value in (
+                    ("CIRRUS", "false"),
+                    ("VIKING2", 0),
+                    ("DEV", None),
+                )
             ]
         )
         f_tmp = tempfile.TemporaryDirectory()

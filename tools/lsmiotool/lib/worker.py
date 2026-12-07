@@ -2395,11 +2395,14 @@ class AllocationController:
         f_failed_rc = 0
         f_prev_data_dir: Optional[str] = None
         # The planned matrix (fewer combinations off Lustre), else the standard one
-        f_matrix = tuple(
-            (f_c.stripe_count, f_c.block_size)
-            for f_c in (getattr(f_manifest, "combinations", None) or ())
-            if hasattr(f_c, "stripe_count") and hasattr(f_c, "block_size")
-        ) or STANDARD_COMBINATION_TUPLES
+        f_matrix = (
+            tuple(
+                (f_c.stripe_count, f_c.block_size)
+                for f_c in (getattr(f_manifest, "combinations", None) or ())
+                if hasattr(f_c, "stripe_count") and hasattr(f_c, "block_size")
+            )
+            or STANDARD_COMBINATION_TUPLES
+        )
         # No lfs setstripe when the benchmark roots are not Lustre (profile lustre: false)
         f_lustre = getattr(f_manifest.site, "lustre", True) is not False
         for f_combo_idx, (f_stripe, f_block) in enumerate(f_matrix):

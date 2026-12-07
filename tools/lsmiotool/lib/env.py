@@ -116,8 +116,9 @@ if lsmio_env is not None:
         Console.error(UNKNOWN_HPC_ENVIRONMENT)
         exit(1)
 else:
-    # Hostname/group detection shared with the run path (site.py): first match in bmtool's
-    # order viking, viking2, archer2, cirrus (groups), isambard; unknown hosts fall back to DEV.
+    # Hostname/group detection shared with the run path (site.EnvironmentResolver.detect):
+    # first match of viking, viking2, archer2/cirrus hostname, archer2/cirrus group,
+    # isambard (hostname before group); unknown hosts fall back to DEV.
     HOSTNAME: Final[str] = platform.node()
     HPC_ENV: HpcEnv = HpcEnv(
         EnvironmentResolver.detect(f_hostname=HOSTNAME, f_env={}, f_test_mode=True)
@@ -180,7 +181,9 @@ if HPC_ENV.value not in _env_configs:
 DATE_STAMP: Final[str] = datetime.today().strftime("%Y-%m-%d")
 if HPC_ENV.value in WORK_ROOT_PARENTS:
     # bmtool vars.in.sh: PROJECT_DIR=$<SITE>_WORK_ROOT/usr (compute nodes cannot read /home)
-    _PROJECT_PREFIX: str = os.path.join(resolveWorkRoot(HPC_ENV.value, os.environ), "usr")
+    _PROJECT_PREFIX: str = os.path.join(
+        resolveWorkRoot(HPC_ENV.value, os.environ), "usr"
+    )
 else:
     _PROJECT_PREFIX = os.path.join(HOME, *_REL_PROJECT_PREFIX)
 PROJECT_DIR: Final[str] = _PROJECT_PREFIX

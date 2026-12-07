@@ -114,7 +114,13 @@ WORK_ROOT_PARENTS: Dict[str, str] = {
 }
 
 # Production sites LSMIO_ENV may name
-PRODUCTION_SITES: Tuple[str, ...] = ("VIKING", "VIKING2", "ARCHER2", "CIRRUS", "ISAMBARD")
+PRODUCTION_SITES: Tuple[str, ...] = (
+    "VIKING",
+    "VIKING2",
+    "ARCHER2",
+    "CIRRUS",
+    "ISAMBARD",
+)
 
 # File names bm_adios --lsmio-plugin loads from ADIOS2_PLUGIN_PATH (bmtool:535, batch.in.sh:164)
 ADIOS_PLUGIN_LIBRARY_NAMES: Tuple[str, ...] = (
@@ -1083,10 +1089,13 @@ class EnvironmentResolver:
         - If LSMIO_ENV is not set, the first matching rule wins, in this fixed order:
             1. Viking: hostname contains the word "viking" (grep -w)
             2. Viking2: hostname contains the word "viking2" (grep -w)
-            3. Archer2: groups contain the word "archer2" (grep -w), or "archer2" in hostname
-            4. Cirrus: groups contain the word "cirrus" (grep -w, e.g. cirrus-ex-login), or
-               "cirrus" in hostname
-            5. Isambard: hostname starts with "xci" or "nid"
+            3. Archer2: "archer2" in hostname
+            4. Cirrus: "cirrus" in hostname
+            5. Archer2: groups contain the word "archer2" (grep -w)
+            6. Cirrus: groups contain the word "cirrus" (grep -w, e.g. cirrus-ex-login)
+            7. Isambard: hostname starts with "xci" or "nid"
+          - Hostname evidence beats group evidence: a user in both the archer2 and
+            cirrus groups on a cirrus host is CIRRUS.
           - e.g. an ARCHER2 compute node (nid001234) in group archer2 is ARCHER2.
           - Unknown production sightings fail closed unless f_test_mode is True (yielding "DEV").
         """
@@ -1111,15 +1120,22 @@ class EnvironmentResolver:
         f_raw_groups = cls._getSystemGroups() if f_groups is None else list(f_groups)
         f_grps = [str(g).strip().lower() for g in f_raw_groups]
 
-        # First match wins, in bmtool's order: viking, viking2, archer2, isambard (cirrus
-        # before isambard)
+        # First match wins: viking, viking2 (hostname), then ARCHER2/CIRRUS with
+        # hostname evidence before group evidence (archer2 host, cirrus host,
+        # archer2 group, cirrus group), so a user in both groups resolves by the
+        # host it is on; isambard (xci/nid prefix) last
+        f_grp_text = " ".join(f_grps)
         if _containsWord(f_hn, "viking"):
             return "VIKING"
         if _containsWord(f_hn, "viking2"):
             return "VIKING2"
-        if _containsWord(" ".join(f_grps), "archer2") or "archer2" in f_hn:
+        if "archer2" in f_hn:
             return "ARCHER2"
-        if _containsWord(" ".join(f_grps), "cirrus") or "cirrus" in f_hn:
+        if "cirrus" in f_hn:
+            return "CIRRUS"
+        if _containsWord(f_grp_text, "archer2"):
+            return "ARCHER2"
+        if _containsWord(f_grp_text, "cirrus"):
             return "CIRRUS"
         if f_hn.startswith("xci") or f_hn.startswith("nid"):
             return "ISAMBARD"

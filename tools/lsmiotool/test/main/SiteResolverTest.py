@@ -712,7 +712,8 @@ class SiteResolverTest(unittest.TestCase):
         with self.assertRaises(SiteResolutionError) as f_ctx:
             resolveWorkRoot("CIRRUS", {"CIRRUS_WORK_ROOT": "rel"})
         self.assertEqual(
-            str(f_ctx.exception), "CIRRUS_WORK_ROOT must be an absolute path, got: 'rel'"
+            str(f_ctx.exception),
+            "CIRRUS_WORK_ROOT must be an absolute path, got: 'rel'",
         )
         with self.assertRaises(SiteResolutionError):
             resolveWorkRoot("VIKING2", {"USER": "alice"})
@@ -729,16 +730,42 @@ class SiteResolverTest(unittest.TestCase):
             EnvironmentResolver.detect(f_hostname="login.cirrus.ac.uk", f_env={}),
             "CIRRUS",
         )
-        # Not a word match; archer2 still wins first
+        # Not a word match
         self.assertEqual(
             EnvironmentResolver.detect(
                 f_hostname="login03", f_groups=["cirrusx"], f_env={}, f_test_mode=True
             ),
             "DEV",
         )
+        # Neutral hostname, both groups: the archer2 group wins first
         self.assertEqual(
             EnvironmentResolver.detect(
                 f_hostname="ln01", f_groups=["archer2", "cirrus"], f_env={}
+            ),
+            "ARCHER2",
+        )
+        # Hostname evidence beats group evidence for a user in both groups
+        self.assertEqual(
+            EnvironmentResolver.detect(
+                f_hostname="cirrus-ex-login01",
+                f_groups=["e281", "archer2", "cirrus"],
+                f_env={},
+            ),
+            "CIRRUS",
+        )
+        self.assertEqual(
+            EnvironmentResolver.detect(
+                f_hostname="cirrus-ex-login01",
+                f_groups=["archer2", "cirrus-ex-login"],
+                f_env={},
+            ),
+            "CIRRUS",
+        )
+        self.assertEqual(
+            EnvironmentResolver.detect(
+                f_hostname="archer2-login01",
+                f_groups=["e281", "archer2", "cirrus"],
+                f_env={},
             ),
             "ARCHER2",
         )
