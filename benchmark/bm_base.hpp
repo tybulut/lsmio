@@ -34,16 +34,20 @@
 #include <fmt/format.h>
 #include <mpi.h>
 
+#include <chrono>
 #include <iostream>
 #include <lsmio/benchmark.hpp>
 #include <string>
+#include <vector>
+
+#include "PhaseTimeline.hpp"
 
 namespace lsmio {
 
 enum BMExitStatus : int {
-    BM_SUCCESS     = 0,      // All phases succeeded (0x00)
-    BM_ERR_WRITE   = 1 << 0, // Write phase encountered failure (0x01)
-    BM_ERR_READ    = 1 << 1, // Read phase encountered failure (0x02)
+    BM_SUCCESS = 0,          // All phases succeeded (0x00)
+    BM_ERR_WRITE = 1 << 0,   // Write phase encountered failure (0x01)
+    BM_ERR_READ = 1 << 1,    // Read phase encountered failure (0x02)
     BM_ERR_PREPARE = 1 << 2  // Setup/prepare phase failure (0x04)
 };
 
@@ -64,6 +68,17 @@ class BMBase {
     int *pRandomKeyIndex = nullptr;
     /// Filler of every value, built before the benchmark starts.
     std::string _filler;
+
+    // C1/C2: the phase text of every suite (printed after the READ blocks) and the records of the
+    // suite in progress.
+    std::string m_bench_results_phases = "";
+    std::vector<IterationPhases> m_suite_phases;
+    // The current iteration's timeline and the raw capture times of its points.
+    IterationPhases m_phases = {};
+    std::chrono::steady_clock::time_point m_phase_raw[2][kPhaseBoundaryCount] = {};
+    // The key orders of the current iteration: this rank's writes and its reads.
+    std::vector<int> m_put_keys;
+    std::vector<int> m_get_keys;
 
     static bool useMPI;
     static int mpiWorldSize;
@@ -92,13 +107,20 @@ class BMBase {
         return value;
     }
 
+    // Phase timeline helpers: a capture reads the clock into m_phase_raw and does nothing else.
+    void capturePhase(PhaseSide f_side, PhaseBoundary f_boundary);
+    // The microseconds from the write side's afterOpen to a capture, and between two captures of a
+    // side.
+    int64_t phaseOffsetUs(PhaseSide f_side, PhaseBoundary f_boundary) const;
+    int64_t phaseSpanUs(PhaseSide f_side, PhaseBoundary f_from, PhaseBoundary f_to) const;
+
     int benchRead(long long *duration);
     int benchWrite(long long *duration);
     int benchIteration(int iteration, bool opt = false);
 
     virtual bool doRead(const std::string key, std::string *value) = 0;
-    virtual bool doWrite(const std::string& key, const std::string& value) = 0;
-    virtual bool doWrite(const std::string& key, std::string&& value) {
+    virtual bool doWrite(const std::string &key, const std::string &value) = 0;
+    virtual bool doWrite(const std::string &key, std::string &&value) {
         return doWrite(key, value);
     }
 
@@ -110,6 +132,9 @@ class BMBase {
 
     virtual int writePrepare(bool opt = false) = 0;
     virtual int writeCleanup();
+
+    // C5 hook: an engine adds its header lines (each " key: value\n").
+    virtual std::string engineHeaderLines() const;
 
   public:
     BMBase();
@@ -137,6 +162,8 @@ class BMConfig {
 
     bool useMPIBarrier = false;
     bool enableCollectiveIO = false;
+
+    bool perRankPath = false;  // one store path per MPI rank (--per-rank-path)
 
     int iterations = 1;       // TODO
     int segmentCount = 1024;  // TODO

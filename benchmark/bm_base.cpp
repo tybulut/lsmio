@@ -40,10 +40,11 @@
 #include <iostream>
 #include <lsmio/Version.hpp>
 #include <lsmio/lsmio.hpp>
-#include <numeric>
-#include <random>
 #include <stdexcept>
 #include <vector>
+
+#include "KeyPermutation.hpp"
+#include "PhaseTimeline.hpp"
 
 BMConfig gConfigBM;
 
@@ -58,6 +59,9 @@ BMBase::BMBase() {
         _lsmioBMPath = gConfigBM.fileName;
     } else {
         _lsmioBMPath = gConfigBM.dirName + "/" + gConfigBM.fileName;
+    }
+    if (gConfigBM.perRankPath) {
+        _lsmioBMPath += ".mpirank" + std::to_string(mpiWorldRank);
     }
 
     LOG(WARNING) << "BMBase _lsmioBMPath: " << _lsmioBMPath
@@ -80,6 +84,30 @@ std::string BMBase::genDBPath(bool opt1, bool opt2) {
     return _lsmioBMPath + ":" + std::to_string(opt1) + ":" + std::to_string(opt2);
 }
 
+std::string BMBase::engineHeaderLines() const {
+    return "";
+}
+
+void BMBase::capturePhase(PhaseSide f_side, PhaseBoundary f_boundary) {
+    m_phase_raw[static_cast<int>(f_side)][static_cast<int>(f_boundary)] =
+        std::chrono::steady_clock::now();
+}
+
+int64_t BMBase::phaseOffsetUs(PhaseSide f_side, PhaseBoundary f_boundary) const {
+    const auto &origin =
+        m_phase_raw[static_cast<int>(PhaseSide::Write)][static_cast<int>(PhaseBoundary::AfterOpen)];
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+               m_phase_raw[static_cast<int>(f_side)][static_cast<int>(f_boundary)] - origin)
+        .count();
+}
+
+int64_t BMBase::phaseSpanUs(PhaseSide f_side, PhaseBoundary f_from, PhaseBoundary f_to) const {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+               m_phase_raw[static_cast<int>(f_side)][static_cast<int>(f_to)] -
+               m_phase_raw[static_cast<int>(f_side)][static_cast<int>(f_from)])
+        .count();
+}
+
 bool BMBase::doReadFinalize() {
     return true;
 }
@@ -99,10 +127,13 @@ int BMBase::writeCleanup() {
 int BMBase::benchWrite(long long *duration) {
     int count;
 
+    capturePhase(PhaseSide::Write, PhaseBoundary::OpenDone);
     if (gConfigBM.useMPIBarrier) {
         MPI_Barrier(MPI_COMM_WORLD);
     }
     _bm.start();
+    capturePhase(PhaseSide::Write, PhaseBoundary::AfterOpen);
+    pRandomKeyIndex = m_put_keys.data();
 
     for (count = 0; count < gConfigBM.keyCount; count++) {
         bool success = true;
@@ -114,11 +145,14 @@ int BMBase::benchWrite(long long *duration) {
             break;
         }
     }
+    capturePhase(PhaseSide::Write, PhaseBoundary::BeforeClose);
     doWriteFinalize();
+    capturePhase(PhaseSide::Write, PhaseBoundary::CloseDone);
 
     if (gConfigBM.useMPIBarrier) {
         MPI_Barrier(MPI_COMM_WORLD);
     }
+    capturePhase(PhaseSide::Write, PhaseBoundary::AfterClose);
     _bm.stop();
 
     *duration = _bm.duration();
@@ -129,10 +163,13 @@ int BMBase::benchRead(long long *duration) {
     int count;
     int exitCode = 0;
 
+    capturePhase(PhaseSide::Read, PhaseBoundary::OpenDone);
     if (gConfigBM.useMPIBarrier) {
         MPI_Barrier(MPI_COMM_WORLD);
     }
     _bm.start();
+    capturePhase(PhaseSide::Read, PhaseBoundary::AfterOpen);
+    pRandomKeyIndex = m_get_keys.data();
 
     for (count = 0; count < gConfigBM.keyCount; count++) {
         bool success = true;
@@ -145,11 +182,14 @@ int BMBase::benchRead(long long *duration) {
             break;
         }
     }
+    capturePhase(PhaseSide::Read, PhaseBoundary::BeforeClose);
     doReadFinalize();
+    capturePhase(PhaseSide::Read, PhaseBoundary::CloseDone);
 
     if (gConfigBM.useMPIBarrier) {
         MPI_Barrier(MPI_COMM_WORLD);
     }
+    capturePhase(PhaseSide::Read, PhaseBoundary::AfterClose);
     _bm.stop();
 
     *duration = _bm.duration();
@@ -160,22 +200,32 @@ int BMBase::benchIteration(int iteration, bool opt) {
     int exitCode = lsmio::BM_SUCCESS;
     long long duration = 0;
 
-    // RAII Permutation Container: eliminates heap leak
-    std::vector<int> randomKeyIndices(gConfigBM.keyCount);
-    std::iota(randomKeyIndices.begin(), randomKeyIndices.end(), 0);
-    std::random_device rd;
-    std::mt19937 g(rd());
-    std::shuffle(randomKeyIndices.begin(), randomKeyIndices.end(), g);
-    pRandomKeyIndex = randomKeyIndices.data();
+    constexpr int kWrite = static_cast<int>(PhaseSide::Write);
+    constexpr int kRead = static_cast<int>(PhaseSide::Read);
+
+    // Untimed setup before any window: the timeline record and both key orders, both the rank's
+    // own.
+    m_phases = IterationPhases();
+    m_phases.iteration = iteration;
+    // Promote to double before the product: keyCount * recordSize * ranks overflows int (NB-R-P3).
+    m_phases.bytes = static_cast<double>(gConfigBM.keyCount) * gConfigBM.recordSize *
+                     (useMPI ? static_cast<double>(mpiWorldSize) : 1.0);
+    m_put_keys = keyPermutation(useMPI ? mpiWorldRank : 0, iteration, gConfigBM.keyCount);
+    m_get_keys = keyPermutation(useMPI ? mpiWorldRank : 0, iteration, gConfigBM.keyCount);
+
+    // The filler is built before the write phase.
     _filler = makeFiller();
 
-    // Every record is exactly recordSize bytes of key and value
+    // The legacy rows keep their bytes (times mpiSize); a record is exactly recordSize bytes of
+    // key and value.
     double bytes = (double)gConfigBM.keyCount * gConfigBM.recordSize;
     if (useMPI) bytes *= mpiSize;
 
     // --- WRITE PHASE ---
+    capturePhase(PhaseSide::Write, PhaseBoundary::BeforeOpen);
     writePrepare(opt);
     int writeStatus = benchWrite(&duration);
+
     int localWriteFail = (writeStatus != 0) ? 1 : 0;
     int globalWriteFail = 0;
 
@@ -193,26 +243,48 @@ int BMBase::benchIteration(int iteration, bool opt) {
         // Tier 1 suppression: DO NOT call _bm.addIteration("iwrite")!
     } else {
         _bm.addIteration("iwrite", duration, bytes, gConfigBM.keyCount);
+        m_phases.side_recorded[kWrite] = true;
     }
     writeCleanup();
+    capturePhase(PhaseSide::Write, PhaseBoundary::AfterDelete);
 
-    // Fail-Fast Check: If write phase failed, skip read phase entirely
+    // Fail-Fast Check: If write phase failed, skip read phase entirely and keep no record
     if (globalWriteFail != 0) {
         pRandomKeyIndex = nullptr;
         return exitCode;
     }
 
     // --- READ PHASE ---
+    capturePhase(PhaseSide::Read, PhaseBoundary::BeforeOpen);
     readPrepare(opt);
     int readStatus = benchRead(&duration);
-    int localReadFail = (readStatus != 0) ? 1 : 0;
-    int globalReadFail = 0;
 
-    if (useMPI) {
-        MPI_Allreduce(&localReadFail, &globalReadFail, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
-    } else {
-        globalReadFail = localReadFail;
+    // Offsets and spans of every point known before the read failure reduction; they ride in it.
+    for (int side = kWrite; side <= kRead; side++) {
+        const PhaseSide phaseSide = static_cast<PhaseSide>(side);
+        const int points = (side == kWrite) ? kPhaseBoundaryCount : kPhaseBoundaryCount - 1;
+        for (int boundary = 0; boundary < points; boundary++) {
+            const int64_t offset = phaseOffsetUs(phaseSide, static_cast<PhaseBoundary>(boundary));
+            m_phases.max_us[side][boundary] = offset;
+            m_phases.min_us[side][boundary] = offset;
+        }
+        m_phases.span_max_us[side][static_cast<int>(PhaseSpan::Open)] =
+            phaseSpanUs(phaseSide, PhaseBoundary::BeforeOpen, PhaseBoundary::OpenDone);
+        m_phases.span_max_us[side][static_cast<int>(PhaseSpan::Close)] =
+            phaseSpanUs(phaseSide, PhaseBoundary::BeforeClose, PhaseBoundary::CloseDone);
+        m_phases.span_max_us[side][static_cast<int>(PhaseSpan::Run)] =
+            phaseSpanUs(phaseSide, PhaseBoundary::BeforeOpen, PhaseBoundary::CloseDone);
     }
+    m_phases.span_max_us[kWrite][static_cast<int>(PhaseSpan::Full)] =
+        phaseSpanUs(PhaseSide::Write, PhaseBoundary::BeforeOpen, PhaseBoundary::AfterDelete);
+
+    int localReadFail = (readStatus != 0) ? 1 : 0;
+    int64_t fold[kPhaseFoldLength];
+    packPhaseFold(m_phases, localReadFail, fold);
+    if (useMPI) {
+        MPI_Allreduce(MPI_IN_PLACE, fold, kPhaseFoldLength, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
+    }
+    const int globalReadFail = (unpackPhaseFold(fold, m_phases) != 0) ? 1 : 0;
 
     if (globalReadFail != 0) {
         LOG(ERROR) << "BMBase::benchIteration: benchRead failed on one or more ranks (localStatus: "
@@ -221,8 +293,19 @@ int BMBase::benchIteration(int iteration, bool opt) {
         // Tier 1 suppression: DO NOT call _bm.addIteration("iread")!
     } else {
         _bm.addIteration("iread", duration, bytes, gConfigBM.keyCount);
+        m_phases.side_recorded[kRead] = true;
     }
     readCleanup();
+    capturePhase(PhaseSide::Read, PhaseBoundary::AfterDelete);
+
+    // The read afterDelete and full span are local here; benchSuite reduces them once per suite.
+    const int64_t readDelete = phaseOffsetUs(PhaseSide::Read, PhaseBoundary::AfterDelete);
+    constexpr int kAfterDelete = static_cast<int>(PhaseBoundary::AfterDelete);
+    m_phases.max_us[kRead][kAfterDelete] = readDelete;
+    m_phases.min_us[kRead][kAfterDelete] = readDelete;
+    m_phases.span_max_us[kRead][static_cast<int>(PhaseSpan::Full)] =
+        phaseSpanUs(PhaseSide::Read, PhaseBoundary::BeforeOpen, PhaseBoundary::AfterDelete);
+    m_suite_phases.push_back(m_phases);
 
     pRandomKeyIndex = nullptr;
     return exitCode;
@@ -232,6 +315,8 @@ int BMBase::benchSuite(std::string bmPrefix, bool opt) {
     int exitCode = lsmio::BM_SUCCESS;
     long long readTotal = 0, writeTotal = 0;
 
+    // The clamp keeps a negative -i from reaching reserve; such a suite behaves as on main.
+    m_suite_phases.reserve(static_cast<size_t>(std::max(gConfigBM.iterations, 0)));
     for (int iter = 0; iter < gConfigBM.iterations; iter++) {
         int iterStatus = benchIteration(iter, opt);
         if (iterStatus != lsmio::BM_SUCCESS) {
@@ -243,6 +328,15 @@ int BMBase::benchSuite(std::string bmPrefix, bool opt) {
         }
     }
 
+    // One reduction per suite, after its last iteration: n follows the reduced failure flags, so
+    // every rank agrees on it and on skipping the call.
+    if (useMPI && !m_suite_phases.empty()) {
+        std::vector<int64_t> fold = packReadAfterDeleteFold(m_suite_phases);
+        MPI_Allreduce(MPI_IN_PLACE, fold.data(), static_cast<int>(fold.size()), MPI_INT64_T,
+                      MPI_MAX, MPI_COMM_WORLD);
+        unpackReadAfterDeleteFold(fold, m_suite_phases);
+    }
+
     _benchResultsWrite += "\nIteration-WRITE: " + bmPrefix + "\n";
     _benchResultsWrite += _bm.formatIterations("iwrite");
     _benchResultsWrite += "\nBench-WRITE: " + bmPrefix + "\n" + _bm.formatSummary("");
@@ -252,6 +346,13 @@ int BMBase::benchSuite(std::string bmPrefix, bool opt) {
     _benchResultsRead += _bm.formatIterations("iread");
     _benchResultsRead += "\nBench-READ: " + bmPrefix + "\n" + _bm.formatSummary("");
     _benchResultsRead += _bm.formatSummary("iread", "read");
+
+    // One phase block per suite, even without rows; it is printed after all READ blocks.
+    m_bench_results_phases += "\nPhases: " + bmPrefix + "\n";
+    for (const IterationPhases &record : m_suite_phases) {
+        m_bench_results_phases += formatPhaseRows(record);
+    }
+    m_suite_phases.clear();
 
     _bm.clearIterations();
 
@@ -268,11 +369,11 @@ void BMBase::writeBenchmarkResults() {
     std::cout << "BENCHMARK PARAMETERS: \n\n"
               << (useMPI ? " MPI: Enabled\n" : "MPI: Disabled\n") << (useMPI ? " MPI Rank: " : "")
               << (useMPI ? std::to_string(mpiRank) : "") << (useMPI ? "\n" : "")
-              << genOptionsToString() << "\n"
+              << genOptionsToString() << engineHeaderLines() << "\n"
               << "BENCHMARK RESULTS: \n"
               << _benchResultsWrite << "\n"
               << _benchResultsRead << "\n"
-              << std::endl;
+              << m_bench_results_phases << std::endl;
 }
 
 std::string genOptionsToString() {
@@ -323,7 +424,8 @@ std::string genOptionsToString() {
               << "\n writeBufferNumber: " << lsmio::gConfigLSMIO.writeBufferNumber
               << "\n autoTuneParameters: "
               << (lsmio::gConfigLSMIO.autoTuneParameters ? "true" : "false")
-              << "\n readOnly: " << (lsmio::gConfigLSMIO.readOnly ? "true" : "false") << "\n";
+              << "\n readOnly: " << (lsmio::gConfigLSMIO.readOnly ? "true" : "false")
+              << "\n perRankPath: " << gConfigBM.perRankPath << "\n";
 
     return optStream.str();
 }
@@ -342,7 +444,8 @@ int BMBase::beginMain(int argc, char **argv) {
         app.add_flag("-v,--verbose", gConfigBM.verbose, "verbose mode (default: not-verbose)");
         app.add_flag("-g,--debug", gConfigBM.debug, "debug mode (default: no)");
         app.add_flag("-m,--mpi-barrier", gConfigBM.useMPIBarrier,
-                     "use mpi-barrier to start and stop the benchmark");
+                     "use mpi-barrier after the open and after the close of the write and read "
+                     "sides");
         app.add_flag("-c,--collective-io", gConfigBM.enableCollectiveIO,
                      "use collective-io while benchmarking");
         bool flag_mpi_io_world = false;
@@ -434,6 +537,10 @@ int BMBase::beginMain(int argc, char **argv) {
             lsmio::gConfigLSMIO.readOnly,
             "open store in read-only mode during read operations (default: true)");
 
+        app.add_flag("--per-rank-path", gConfigBM.perRankPath,
+                     "give every MPI rank its own store path, suffix .mpirank<N> (needs -m, "
+                     "refused with -c)");
+
         app.parse(argc, argv);
 
         lsmio::gConfigLSMIO.mpiAggType =
@@ -461,6 +568,13 @@ int BMBase::beginMain(int argc, char **argv) {
             throw std::runtime_error(
                 "ERROR: --lsmio-wbuffer is too small: it must exceed --lsmio-max-key plus 1M of "
                 "record overhead.");
+        }
+        // Argv-only refusals: every rank refuses identically before MPI starts.
+        if (gConfigBM.perRankPath && !gConfigBM.useMPIBarrier) {
+            throw std::runtime_error("--per-rank-path requires -m/--mpi-barrier.");
+        }
+        if (gConfigBM.perRankPath && gConfigBM.enableCollectiveIO) {
+            throw std::runtime_error("--per-rank-path cannot be combined with -c/--collective-io.");
         }
     } catch (const CLI::ParseError &e) {
         exit(app.exit(e));

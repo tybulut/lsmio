@@ -40,9 +40,10 @@ Benchmark executables share a common CLI foundation based on `CLI11` via `BMBase
 | `-g, --debug` | None | `false` | Enable verbose debugging diagnostics. |
 | `-e, --sync` | None | `false` | Enforce synchronous I/O operations (`O_SYNC` / `fsync`) after writes. |
 | `-l, --loop-all` | None | `false` | Iterate across all built-in configuration option variations. |
-| `-m, --mpi-barrier` | None | `false` | Synchronize ranks via `MPI_Barrier` before starting and stopping benchmarks. |
+| `-m, --mpi-barrier` | None | `false` | Synchronize ranks via `MPI_Barrier` after the open and after the close of each side, write and read (see [Section 5.1](#51-phase-timeline)). |
 | `-c, --collective-io` | None | `false` | Enable MPI collective I/O operations across ranks. |
 | `-w, --mpi-io-world` | None | `false` | Use global `MPI_COMM_WORLD` for collective I/O rather than host-level rank groupings. |
+| `--per-rank-path` | None | `false` | Gives every MPI world rank its own store path: the `-o`/`-d` path with the suffix `.mpirank<w>` (`<w>` is the world rank). Refused without `-m`, and refused with `-c`. |
 
 ### 2.2 Storage Backend Selection Flags
 
@@ -189,3 +190,55 @@ Bench-READ: native
   $$\text{IOPS} = \frac{N_{\text{keys}}}{\text{Duration (seconds)}}$$
 - **Statistical Summaries**:
   When running multiple iterations (`-i > 1`), `BMBase` outputs minimum, maximum, and mean throughput across all iterations for write and read phases.
+
+The `Duration`, `Throughput` and `IOPS` rows above (and the `iwrite,` / `iread,` rows of each iteration) are the *legacy window*: from the moment the store is open (after the barrier that follows the open) until the exit of the barrier that follows the close. They are unchanged by the phase timeline below, so older archives stay comparable.
+
+### 5.1 Phase timeline
+
+The timeline adds no barrier and no collective to an iteration: every iteration runs exactly the collectives of the benchmark without a timeline (with `-m`, a barrier after the open and one after the close of each side; with `-m` or `-c`, one failure reduction per side), and a capture only reads the clock. Every iteration has a write side and a read side, and each side records seven points, in this order:
+
+| Point | Captured | Next to a barrier (with `-m`) |
+| :--- | :--- | :--- |
+| `beforeOpen` | before the engine's prepare hook (`writePrepare` / `readPrepare`) opens the store | no |
+| `openDone` | this rank has opened the store | right before the after-open barrier |
+| `afterOpen` | all ranks have opened (the legacy timer starts here) | right after the after-open barrier |
+| `beforeClose` | after the last put or get, before the engine's finalize step (`doWriteFinalize` / `doReadFinalize`; for RocksDB the flush and the close) | no |
+| `closeDone` | this rank has finished the finalize step | right before the after-close barrier |
+| `afterClose` | all ranks have closed (the legacy timer stops here) | right after the after-close barrier |
+| `afterDelete` | after the engine's cleanup hook (`writeCleanup` / `readCleanup`) and after the failure reduction and result bookkeeping that precede it | no |
+
+Each point is stored as an offset in microseconds on a monotonic clock. The origin is the write side's `afterOpen`, the exit of the after-open barrier, so it is `0` and the earlier points are negative; all ranks leave that barrier within its exit skew, so offsets of different ranks and nodes share an origin. Under MPI each point is shared as its `MAX` and its `MIN` over ranks.
+
+Four spans join two points that no barrier aligns, so each is measured on one rank from its own two clock readings and only the `MAX` over ranks is kept (a span cannot be rebuilt from the point maxima and minima without pairing two ranks): `openSpan` = `openDone` - `beforeOpen`, `closeSpan` = `closeDone` - `beforeClose`, `runSpan` = `closeDone` - `beforeOpen`, `fullSpan` = `afterDelete` - `beforeOpen`.
+
+The values are shared without extra collectives. The offsets of the 13 points from `beforeOpen` to the read `afterClose` and the seven spans known by then ride in the read-failure reduction of the iteration (`MAX` of the offsets and of their negatives gives the `MIN`). The read `afterDelete` and the read `fullSpan` are taken after that reduction, so they are reduced once per suite after its last iteration, one reduction for all iterations of the suite. Every rank that prints results prints the same values. Each iteration's values stand alone; nothing is aggregated over iterations.
+
+Without `-m` no barrier runs, so each rank's origin is its own unsynchronized `afterOpen`: only the spans (and the legacy numbers) compare across ranks then. Without MPI (as in `micro.sh`) nothing is reduced and `MAX` equals `MIN`. LSM engines delete the previous iteration's store when the writer opens, so the open of a write side includes that delete; ADIOS2 truncates instead (inferred, not read from the ADIOS2 sources).
+
+The results carry one `Phases:` block per benchmark suite (one per `-l` variation, named with the same prefix as its `Bench-WRITE:` and `Bench-READ:` blocks). The blocks come after all `Bench-READ:` blocks, are printed by the same ranks as the legacy results, and look like this (illustrative values):
+
+```text
+Phases: native
+phase,write,0,134217728,-2300,-2350,-150,-200,0,0,79200,79000,93000,92800,93110,93105,94800,94600,2150,13900,95350,97150
+phase,read,0,134217728,95000,94900,95800,95700,95810,95808,128000,127900,130500,130300,130510,130508,131000,130900,900,2600,35600,36100
+```
+
+The 22 columns are `phase,<write|read>,<iteration>,<bytes>`, then a max and a min for each of the seven points in the order of the table (`<beforeOpenMax>,<beforeOpenMin>,<openDoneMax>,<openDoneMin>,<afterOpenMax>,<afterOpenMin>,<beforeCloseMax>,<beforeCloseMin>,<closeDoneMax>,<closeDoneMin>,<afterCloseMax>,<afterCloseMin>,<afterDeleteMax>,<afterDeleteMin>`), then `<openSpanMax>,<closeSpanMax>,<runSpanMax>,<fullSpanMax>`. In the example the write `afterOpen` is `0,0` by construction and each span is the difference of the points of some rank (the write `openSpanMax` 2150 is `-200 - -2350`). `<bytes>` is the world-total payload of one side (`keyCount x recordSize x` MPI world size) as an integer. A side that failed on any rank has no row, as it has no `iwrite,` or `iread,` row; a failed write skips the read side of that iteration, and the suite stops at its first failed iteration. A suite always prints its `Phases:` line, even with no rows.
+
+`lsmiotool` turns these rows into `lsm-phase-report.csv`; see the [Tools & Orchestration Guide](../tools/README.md#lsm-phase-reportcsv).
+
+### 5.2 Header lines
+
+The `BENCHMARK PARAMETERS:` block gained these lines:
+
+| Line | Printed | Meaning |
+| :--- | :--- | :--- |
+| `perRankPath` | always | `1` with `--per-rank-path`, else `0`. |
+| `rocksdbVersion` | `bm_rocksdb` | RocksDB `major.minor.patch` the benchmark was compiled against. |
+| `leveldbVersion` | `bm_leveldb` | LevelDB `major.minor` (its header has no patch level). |
+
+---
+
+## 8. Reading arm names
+
+- A `-sync` arm of `lsmiotool run lsmio backends` (`rocksdb-sync`, `leveldb-sync`, `native-sync`, `adios-sync`, `plugin-sync`) runs its benchmark with `--lsmio-always-flush`. It is not `-e/--sync`, and it has nothing to do with `fsync`: it disables write batching so each record is accessible at once.

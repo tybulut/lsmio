@@ -35,9 +35,9 @@
 
 class BMNative : public BMBase {
   protected:
-    lsmio::LSMIOStoreNative *_lc = nullptr;
+    lsmio::LSMIOStoreNative* _lc = nullptr;
 
-    bool doRead(const std::string key, std::string *value) override {
+    bool doRead(const std::string key, std::string* value) override {
         return _lc->get(key, value);
     }
 
@@ -61,17 +61,17 @@ class BMNative : public BMBase {
         return true;
     }
 
-    // writeCleanup(): Skipped as LSM stores support concurrent R/W open (unlike ADIOS2 baseline).
+    // The writer store is closed and deleted here, so the reader never meets an open writer
+    // (INV-9).
+    int writeCleanup() override {
+        delete _lc;
+        _lc = nullptr;
+        return 0;
+    }
 
-    // close/open() is not needed for LSM store, but put in-place for safety as below is not measured in benchmarking anyway.
     int readPrepare(bool opt) override {
-        if (_lc) {
-            delete _lc;
-            _lc = nullptr;
-        }
         _lc = new lsmio::LSMIOStoreNative(
-            genDBPath(lsmio::gConfigLSMIO.alwaysFlush, lsmio::gConfigLSMIO.useBloomFilter),
-            false,
+            genDBPath(lsmio::gConfigLSMIO.alwaysFlush, lsmio::gConfigLSMIO.useBloomFilter), false,
             lsmio::gConfigLSMIO.readOnly);
         return 0;
     }
@@ -83,7 +83,7 @@ class BMNative : public BMBase {
     }
 };
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     int exitCode = 0;
     bool alwaysFlush[2] = {false, true};
     bool bloomFilters[2] = {false, true};

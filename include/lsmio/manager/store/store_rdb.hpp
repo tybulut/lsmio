@@ -46,8 +46,9 @@ class LSMIOStoreRDB : public LSMIOStore {
     rocksdb::WriteOptions _wOptions;
     rocksdb::ReadOptions _rOptions;
     rocksdb::Options _options;
-    rocksdb::DB *_db;
-    rocksdb::WriteBatch *_batch;
+    rocksdb::DB* _db;
+    rocksdb::WriteBatch* _batch;
+    bool m_read_only;
 
     /// start / stop batching
     /// @return bool success
@@ -66,7 +67,10 @@ class LSMIOStoreRDB : public LSMIOStore {
     bool dbCleanup() override;
 
   public:
-    LSMIOStoreRDB(const std::string dbPath, const bool overWrite = false);
+    /// @param f_read_only open the existing database read-only: mutations return false and
+    ///        writeBarrier()/close() flush nothing; cannot be combined with overWrite
+    LSMIOStoreRDB(const std::string dbPath, const bool overWrite = false,
+                  const bool f_read_only = false);
     ~LSMIOStoreRDB() override;
 
     void close() override;
@@ -75,9 +79,9 @@ class LSMIOStoreRDB : public LSMIOStore {
 
     /// get value given a key
     /// @return bool success
-    bool get(const std::string key, std::string *value) override;
+    bool get(const std::string key, std::string* value) override;
     bool getPrefix(const std::string key,
-                   std::vector<std::tuple<std::string, std::string>> *values) override;
+                   std::vector<std::tuple<std::string, std::string>>* values) override;
 
     /// sync batching
     /// @return bool success
