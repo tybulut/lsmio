@@ -32,7 +32,7 @@
 
 A benchmark rank log prints, per suite, a 'Phases: <prefix>' block of 22-field
 'phase,<side>,<iteration>,<bytes>,<7 MAX/MIN offset pairs in us>,<4 span MAXes in us>' rows
-(benchmark/PhaseTimeline.cpp) next to the legacy 'iwrite,'/'iread,' rows. This module parses
+(lib/PhaseTimeline.cpp) next to the legacy 'iwrite,'/'iread,' rows. This module parses
 those rows and derives the ten windows of each record (full, open, open_done, data, close,
 close_done, delete, legacy, run, run_done) into a separate CSV; rows of other shapes are skipped.
 It reads rank logs only; it never touches agg-*-report.csv, lsm-report.csv or

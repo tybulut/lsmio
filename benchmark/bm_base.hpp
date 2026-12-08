@@ -36,11 +36,10 @@
 
 #include <chrono>
 #include <iostream>
+#include <lsmio/PhaseTimeline.hpp>
 #include <lsmio/benchmark.hpp>
 #include <string>
 #include <vector>
-
-#include "PhaseTimeline.hpp"
 
 namespace lsmio {
 
@@ -72,10 +71,10 @@ class BMBase {
     // C1/C2: the phase text of every suite (printed after the READ blocks) and the records of the
     // suite in progress.
     std::string m_bench_results_phases = "";
-    std::vector<IterationPhases> m_suite_phases;
+    std::vector<lsmio::IterationPhases> m_suite_phases;
     // The current iteration's timeline and the raw capture times of its points.
-    IterationPhases m_phases = {};
-    std::chrono::steady_clock::time_point m_phase_raw[2][kPhaseBoundaryCount] = {};
+    lsmio::IterationPhases m_phases = {};
+    lsmio::PhaseCapture m_phase_capture;
     // The key orders of the current iteration: this rank's writes and its reads.
     std::vector<int> m_put_keys;
     std::vector<int> m_get_keys;
@@ -106,13 +105,6 @@ class BMBase {
         }
         return value;
     }
-
-    // Phase timeline helpers: a capture reads the clock into m_phase_raw and does nothing else.
-    void capturePhase(PhaseSide f_side, PhaseBoundary f_boundary);
-    // The microseconds from the write side's afterOpen to a capture, and between two captures of a
-    // side.
-    int64_t phaseOffsetUs(PhaseSide f_side, PhaseBoundary f_boundary) const;
-    int64_t phaseSpanUs(PhaseSide f_side, PhaseBoundary f_from, PhaseBoundary f_to) const;
 
     int benchRead(long long *duration);
     int benchWrite(long long *duration);

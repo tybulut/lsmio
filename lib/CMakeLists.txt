@@ -41,6 +41,7 @@ set(LIB_POSIX_HPP_FILES
 set(LIB_BASE_CPP_FILES
   ${LIB_SOURCE_DIR}/lsmio.cpp
   ${LIB_SOURCE_DIR}/benchmark.cpp
+  ${LIB_SOURCE_DIR}/PhaseTimeline.cpp
   ${LIB_SOURCE_DIR}/Version.cpp
 )
 set_source_files_properties(${LIB_SOURCE_DIR}/Version.cpp PROPERTIES

@@ -44,7 +44,6 @@
 #include <vector>
 
 #include "KeyPermutation.hpp"
-#include "PhaseTimeline.hpp"
 
 BMConfig gConfigBM;
 
@@ -88,26 +87,6 @@ std::string BMBase::engineHeaderLines() const {
     return "";
 }
 
-void BMBase::capturePhase(PhaseSide f_side, PhaseBoundary f_boundary) {
-    m_phase_raw[static_cast<int>(f_side)][static_cast<int>(f_boundary)] =
-        std::chrono::steady_clock::now();
-}
-
-int64_t BMBase::phaseOffsetUs(PhaseSide f_side, PhaseBoundary f_boundary) const {
-    const auto &origin =
-        m_phase_raw[static_cast<int>(PhaseSide::Write)][static_cast<int>(PhaseBoundary::AfterOpen)];
-    return std::chrono::duration_cast<std::chrono::microseconds>(
-               m_phase_raw[static_cast<int>(f_side)][static_cast<int>(f_boundary)] - origin)
-        .count();
-}
-
-int64_t BMBase::phaseSpanUs(PhaseSide f_side, PhaseBoundary f_from, PhaseBoundary f_to) const {
-    return std::chrono::duration_cast<std::chrono::microseconds>(
-               m_phase_raw[static_cast<int>(f_side)][static_cast<int>(f_to)] -
-               m_phase_raw[static_cast<int>(f_side)][static_cast<int>(f_from)])
-        .count();
-}
-
 bool BMBase::doReadFinalize() {
     return true;
 }
@@ -127,12 +106,12 @@ int BMBase::writeCleanup() {
 int BMBase::benchWrite(long long *duration) {
     int count;
 
-    capturePhase(PhaseSide::Write, PhaseBoundary::OpenDone);
+    m_phase_capture.capture(lsmio::PhaseSide::Write, lsmio::PhaseBoundary::OpenDone);
     if (gConfigBM.useMPIBarrier) {
         MPI_Barrier(MPI_COMM_WORLD);
     }
     _bm.start();
-    capturePhase(PhaseSide::Write, PhaseBoundary::AfterOpen);
+    m_phase_capture.capture(lsmio::PhaseSide::Write, lsmio::PhaseBoundary::AfterOpen);
     pRandomKeyIndex = m_put_keys.data();
 
     for (count = 0; count < gConfigBM.keyCount; count++) {
@@ -145,14 +124,14 @@ int BMBase::benchWrite(long long *duration) {
             break;
         }
     }
-    capturePhase(PhaseSide::Write, PhaseBoundary::BeforeClose);
+    m_phase_capture.capture(lsmio::PhaseSide::Write, lsmio::PhaseBoundary::BeforeClose);
     doWriteFinalize();
-    capturePhase(PhaseSide::Write, PhaseBoundary::CloseDone);
+    m_phase_capture.capture(lsmio::PhaseSide::Write, lsmio::PhaseBoundary::CloseDone);
 
     if (gConfigBM.useMPIBarrier) {
         MPI_Barrier(MPI_COMM_WORLD);
     }
-    capturePhase(PhaseSide::Write, PhaseBoundary::AfterClose);
+    m_phase_capture.capture(lsmio::PhaseSide::Write, lsmio::PhaseBoundary::AfterClose);
     _bm.stop();
 
     *duration = _bm.duration();
@@ -163,12 +142,12 @@ int BMBase::benchRead(long long *duration) {
     int count;
     int exitCode = 0;
 
-    capturePhase(PhaseSide::Read, PhaseBoundary::OpenDone);
+    m_phase_capture.capture(lsmio::PhaseSide::Read, lsmio::PhaseBoundary::OpenDone);
     if (gConfigBM.useMPIBarrier) {
         MPI_Barrier(MPI_COMM_WORLD);
     }
     _bm.start();
-    capturePhase(PhaseSide::Read, PhaseBoundary::AfterOpen);
+    m_phase_capture.capture(lsmio::PhaseSide::Read, lsmio::PhaseBoundary::AfterOpen);
     pRandomKeyIndex = m_get_keys.data();
 
     for (count = 0; count < gConfigBM.keyCount; count++) {
@@ -182,14 +161,14 @@ int BMBase::benchRead(long long *duration) {
             break;
         }
     }
-    capturePhase(PhaseSide::Read, PhaseBoundary::BeforeClose);
+    m_phase_capture.capture(lsmio::PhaseSide::Read, lsmio::PhaseBoundary::BeforeClose);
     doReadFinalize();
-    capturePhase(PhaseSide::Read, PhaseBoundary::CloseDone);
+    m_phase_capture.capture(lsmio::PhaseSide::Read, lsmio::PhaseBoundary::CloseDone);
 
     if (gConfigBM.useMPIBarrier) {
         MPI_Barrier(MPI_COMM_WORLD);
     }
-    capturePhase(PhaseSide::Read, PhaseBoundary::AfterClose);
+    m_phase_capture.capture(lsmio::PhaseSide::Read, lsmio::PhaseBoundary::AfterClose);
     _bm.stop();
 
     *duration = _bm.duration();
@@ -200,12 +179,13 @@ int BMBase::benchIteration(int iteration, bool opt) {
     int exitCode = lsmio::BM_SUCCESS;
     long long duration = 0;
 
-    constexpr int kWrite = static_cast<int>(PhaseSide::Write);
-    constexpr int kRead = static_cast<int>(PhaseSide::Read);
+    constexpr int kWrite = static_cast<int>(lsmio::PhaseSide::Write);
+    constexpr int kRead = static_cast<int>(lsmio::PhaseSide::Read);
 
     // Untimed setup before any window: the timeline record and both key orders, both the rank's
     // own.
-    m_phases = IterationPhases();
+    m_phases = lsmio::IterationPhases();
+    m_phase_capture.reset();
     m_phases.iteration = iteration;
     // Promote to double before the product: keyCount * recordSize * ranks overflows int (NB-R-P3).
     m_phases.bytes = static_cast<double>(gConfigBM.keyCount) * gConfigBM.recordSize *
@@ -222,7 +202,7 @@ int BMBase::benchIteration(int iteration, bool opt) {
     if (useMPI) bytes *= mpiSize;
 
     // --- WRITE PHASE ---
-    capturePhase(PhaseSide::Write, PhaseBoundary::BeforeOpen);
+    m_phase_capture.capture(lsmio::PhaseSide::Write, lsmio::PhaseBoundary::BeforeOpen);
     writePrepare(opt);
     int writeStatus = benchWrite(&duration);
 
@@ -246,7 +226,7 @@ int BMBase::benchIteration(int iteration, bool opt) {
         m_phases.side_recorded[kWrite] = true;
     }
     writeCleanup();
-    capturePhase(PhaseSide::Write, PhaseBoundary::AfterDelete);
+    m_phase_capture.capture(lsmio::PhaseSide::Write, lsmio::PhaseBoundary::AfterDelete);
 
     // Fail-Fast Check: If write phase failed, skip read phase entirely and keep no record
     if (globalWriteFail != 0) {
@@ -255,36 +235,22 @@ int BMBase::benchIteration(int iteration, bool opt) {
     }
 
     // --- READ PHASE ---
-    capturePhase(PhaseSide::Read, PhaseBoundary::BeforeOpen);
+    m_phase_capture.capture(lsmio::PhaseSide::Read, lsmio::PhaseBoundary::BeforeOpen);
     readPrepare(opt);
     int readStatus = benchRead(&duration);
 
     // Offsets and spans of every point known before the read failure reduction; they ride in it.
-    for (int side = kWrite; side <= kRead; side++) {
-        const PhaseSide phaseSide = static_cast<PhaseSide>(side);
-        const int points = (side == kWrite) ? kPhaseBoundaryCount : kPhaseBoundaryCount - 1;
-        for (int boundary = 0; boundary < points; boundary++) {
-            const int64_t offset = phaseOffsetUs(phaseSide, static_cast<PhaseBoundary>(boundary));
-            m_phases.max_us[side][boundary] = offset;
-            m_phases.min_us[side][boundary] = offset;
-        }
-        m_phases.span_max_us[side][static_cast<int>(PhaseSpan::Open)] =
-            phaseSpanUs(phaseSide, PhaseBoundary::BeforeOpen, PhaseBoundary::OpenDone);
-        m_phases.span_max_us[side][static_cast<int>(PhaseSpan::Close)] =
-            phaseSpanUs(phaseSide, PhaseBoundary::BeforeClose, PhaseBoundary::CloseDone);
-        m_phases.span_max_us[side][static_cast<int>(PhaseSpan::Run)] =
-            phaseSpanUs(phaseSide, PhaseBoundary::BeforeOpen, PhaseBoundary::CloseDone);
-    }
-    m_phases.span_max_us[kWrite][static_cast<int>(PhaseSpan::Full)] =
-        phaseSpanUs(PhaseSide::Write, PhaseBoundary::BeforeOpen, PhaseBoundary::AfterDelete);
+    m_phase_capture.populateSide(lsmio::PhaseSide::Write, m_phases, true);
+    m_phase_capture.populateSide(lsmio::PhaseSide::Read, m_phases, false);
 
     int localReadFail = (readStatus != 0) ? 1 : 0;
-    int64_t fold[kPhaseFoldLength];
-    packPhaseFold(m_phases, localReadFail, fold);
+    int64_t fold[lsmio::kPhaseFoldLength];
+    lsmio::packPhaseFold(m_phases, localReadFail, fold);
     if (useMPI) {
-        MPI_Allreduce(MPI_IN_PLACE, fold, kPhaseFoldLength, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
+        MPI_Allreduce(MPI_IN_PLACE, fold, lsmio::kPhaseFoldLength, MPI_INT64_T, MPI_MAX,
+                      MPI_COMM_WORLD);
     }
-    const int globalReadFail = (unpackPhaseFold(fold, m_phases) != 0) ? 1 : 0;
+    const int globalReadFail = (lsmio::unpackPhaseFold(fold, m_phases) != 0) ? 1 : 0;
 
     if (globalReadFail != 0) {
         LOG(ERROR) << "BMBase::benchIteration: benchRead failed on one or more ranks (localStatus: "
@@ -296,15 +262,10 @@ int BMBase::benchIteration(int iteration, bool opt) {
         m_phases.side_recorded[kRead] = true;
     }
     readCleanup();
-    capturePhase(PhaseSide::Read, PhaseBoundary::AfterDelete);
+    m_phase_capture.capture(lsmio::PhaseSide::Read, lsmio::PhaseBoundary::AfterDelete);
 
     // The read afterDelete and full span are local here; benchSuite reduces them once per suite.
-    const int64_t readDelete = phaseOffsetUs(PhaseSide::Read, PhaseBoundary::AfterDelete);
-    constexpr int kAfterDelete = static_cast<int>(PhaseBoundary::AfterDelete);
-    m_phases.max_us[kRead][kAfterDelete] = readDelete;
-    m_phases.min_us[kRead][kAfterDelete] = readDelete;
-    m_phases.span_max_us[kRead][static_cast<int>(PhaseSpan::Full)] =
-        phaseSpanUs(PhaseSide::Read, PhaseBoundary::BeforeOpen, PhaseBoundary::AfterDelete);
+    m_phase_capture.populateAfterDelete(lsmio::PhaseSide::Read, m_phases);
     m_suite_phases.push_back(m_phases);
 
     pRandomKeyIndex = nullptr;
@@ -331,10 +292,10 @@ int BMBase::benchSuite(std::string bmPrefix, bool opt) {
     // One reduction per suite, after its last iteration: n follows the reduced failure flags, so
     // every rank agrees on it and on skipping the call.
     if (useMPI && !m_suite_phases.empty()) {
-        std::vector<int64_t> fold = packReadAfterDeleteFold(m_suite_phases);
+        std::vector<int64_t> fold = lsmio::packReadAfterDeleteFold(m_suite_phases);
         MPI_Allreduce(MPI_IN_PLACE, fold.data(), static_cast<int>(fold.size()), MPI_INT64_T,
                       MPI_MAX, MPI_COMM_WORLD);
-        unpackReadAfterDeleteFold(fold, m_suite_phases);
+        lsmio::unpackReadAfterDeleteFold(fold, m_suite_phases);
     }
 
     _benchResultsWrite += "\nIteration-WRITE: " + bmPrefix + "\n";
@@ -348,10 +309,7 @@ int BMBase::benchSuite(std::string bmPrefix, bool opt) {
     _benchResultsRead += _bm.formatSummary("iread", "read");
 
     // One phase block per suite, even without rows; it is printed after all READ blocks.
-    m_bench_results_phases += "\nPhases: " + bmPrefix + "\n";
-    for (const IterationPhases &record : m_suite_phases) {
-        m_bench_results_phases += formatPhaseRows(record);
-    }
+    m_bench_results_phases += "\n" + lsmio::formatPhaseBlock(bmPrefix, m_suite_phases);
     m_suite_phases.clear();
 
     _bm.clearIterations();

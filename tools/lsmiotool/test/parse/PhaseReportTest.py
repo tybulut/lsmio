@@ -54,7 +54,7 @@ BM_HEADER = [
 ]
 BARRIER_HEADER = [" mpi-barrier: 1"]
 ONE_MIB = 1024 * 1024
-# A timeline is (7 MAX points, 7 MIN points, 4 spans) in the row order of PhaseTimeline.cpp
+# A timeline is (7 MAX points, 7 MIN points, 4 spans) in the row order of lib/PhaseTimeline.cpp
 Timeline = Tuple[List[int], List[int], List[int]]
 
 
@@ -95,7 +95,7 @@ def timeline(
 def phaseRow(
     f_side: str, f_iteration: int, f_bytes: object, f_timeline: Timeline
 ) -> str:
-    """Render a 'phase,' row as benchmark/PhaseTimeline.cpp formatPhaseRows prints it."""
+    """Render a 'phase,' row as lib/PhaseTimeline.cpp formatPhaseRows prints it."""
     f_max, f_min, f_spans = f_timeline
     f_offsets = [f_o for f_pair in zip(f_max, f_min) for f_o in f_pair]
     return ",".join(
