@@ -5949,6 +5949,51 @@ class RunOrchestratorTest(unittest.TestCase):
                 self.assertEqual(f_view.state, OverallRunState.SUCCEEDED)
                 self.assertEqual(f_orch.exitCode, 0)
 
+    def testOffLustreGroupArchivePassesNonLustreStripeCount(self) -> None:
+        """RunOrchestrator._archiveGroup passes f_stripe_counts=('4',) when profile.lustre is False."""
+        f_base = self.m_viking_profile
+        f_non_lustre = SiteProfile(
+            f_name=f_base.name,
+            f_scheduler=f_base.scheduler,
+            f_launcher=f_base.launcher,
+            f_certification=f_base.certification,
+            f_test_only=f_base.test_only,
+            f_benchmark_roots=f_base.benchmark_roots,
+            f_install_prefix=f_base.install_prefix,
+            f_executables=f_base.executables,
+            f_modules=f_base.modules,
+            f_resources=f_base.resources,
+            f_rank_identity=f_base.rank_identity,
+            f_cancellation=f_base.cancellation,
+            f_lustre_pools=f_base.lustre_pools,
+            f_lustre=False,
+        )
+        for f_profile, f_expected_stripes in ((f_non_lustre, ("4",)), (f_base, None)):
+            with self.subTest(lustre=f_profile.lustre):
+                f_reporter = _HookReporter()
+                f_orch = self._groupOrch(f_reporter)
+                with tempfile.TemporaryDirectory() as f_dest:
+                    with (
+                        patch(
+                            "lsmiotool.lib.export.exportPoint",
+                            side_effect=_exportCreatingNodeDir,
+                        ),
+                        patch(
+                            "lsmiotool.lib.export.generateReports", return_value=True
+                        ) as f_gen,
+                    ):
+                        f_view = f_orch.execute(
+                            self._pairedRequest(f_archive=True, f_out_dir=f_dest),
+                            f_site=f_profile,
+                            f_worker_executable=self.m_worker_path,
+                        )
+                    self.assertEqual(f_view.state, OverallRunState.SUCCEEDED)
+                    self.assertTrue(f_gen.called)
+                    for f_call in f_gen.call_args_list:
+                        self.assertEqual(
+                            f_call.kwargs.get("f_stripe_counts"), f_expected_stripes
+                        )
+
     def testBackendsArchiveSkipsFailedArmsAndReportsFailedExports(self) -> None:
         def export_or_fail(**f_kw: Any) -> int:
             if f_kw["f_infix"] == "rocksdb":

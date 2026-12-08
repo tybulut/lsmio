@@ -597,6 +597,45 @@ class LsmioAggOutputGapTest(unittest.TestCase):
         self.assertIn("Failed to generate report", warning.call_args.args[0])
         self.assertIn("boom", warning.call_args.args[0])
 
+    def testStripeCountsLimitsAggregationAndSuppressesMissingStripeWarnings(
+        self,
+    ) -> None:
+        """Off-Lustre runs pass f_stripe_counts=('4',) so missing stripe-16 logs do not warn."""
+        from lsmiotool.lib.export import generateReports
+
+        f_body = (
+            "access,max(MiB)/s,min(MiB/s),mean(MiB/s),total(MiB),total(Ops),iter\n"
+            "write,100.0,100.0,100.0,1024,1024,10\n"
+            "read,200.0,200.0,200.0,1024,1024,10\n"
+        )
+        for f_block in ("1M", "64K", "8M"):
+            f_path = os.path.join(
+                self.m_root,
+                "4",
+                LAYOUT_DATE,
+                f"out-native-4-{f_block}-{LAYOUT_DATE}-node000-0.txt",
+            )
+            os.makedirs(os.path.dirname(f_path), exist_ok=True)
+            with open(f_path, "w", encoding="utf-8") as f_f:
+                f_f.write(f_body)
+
+        with patch.object(output.Console, "warning") as f_warning:
+            self.assertTrue(generateReports(self.m_root, f_stripe_counts=("4",)))
+
+        f_warning.assert_not_called()
+        for f_block in ("1M", "64K", "8M"):
+            self.assertTrue(
+                os.path.isfile(
+                    os.path.join(self.m_root, "4", f"agg-4-{f_block}-report.csv")
+                )
+            )
+            self.assertFalse(
+                os.path.isfile(
+                    os.path.join(self.m_root, "4", f"agg-16-{f_block}-report.csv")
+                )
+            )
+        self.assertTrue(os.path.isfile(os.path.join(self.m_root, "lsm-report.csv")))
+
 
 if __name__ == "__main__":
     unittest.main()

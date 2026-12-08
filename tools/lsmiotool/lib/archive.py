@@ -522,8 +522,16 @@ class ArchiveEngine:
         if f_ior:
             if not generateIorReports(f_target):
                 Console.warning(f"No ior-report.csv rows for {f_target}")
-        elif not generateReports(f_target):
-            Console.warning(f"No lsm-report.csv rows for {f_target}")
+        else:
+            from lsmiotool.lib.run import RunPlanner
+
+            f_stripes = (
+                None
+                if getattr(f_resolved.manifest.site, "lustre", True)
+                else (str(RunPlanner.NON_LUSTRE_STRIPE_COUNT),)
+            )
+            if not generateReports(f_target, f_stripe_counts=f_stripes):
+                Console.warning(f"No lsm-report.csv rows for {f_target}")
         cls.writeRunMarker(f_target, f_resolved.runId, f_run_root, f_exported)
         return f_target, f_exported, f_skipped
 

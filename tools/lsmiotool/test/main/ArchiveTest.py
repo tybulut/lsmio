@@ -1001,6 +1001,32 @@ class ArchiveCommandTest(unittest.TestCase):
             with self.assertRaises(ArchiveCliParseError):
                 parseArchiveArguments(f_argv)
 
+    def testOffLustreArchivePassesNonLustreStripeCount(self) -> None:
+        """ArchiveEngine.archiveRunRoot forwards f_stripe_counts=('4',) when site.lustre is False."""
+        for f_lustre, f_expected_stripes in ((False, ("4",)), (True, None)):
+            with self.subTest(lustre=f_lustre):
+                f_run_root = self._lsmiotoolRun(
+                    f"run-20261010T000000Z-lustre-{int(f_lustre)}", f_variant=None
+                )
+                f_manifest_path = os.path.join(f_run_root, "manifest.json")
+                with open(f_manifest_path, "r", encoding="utf-8") as f_f:
+                    f_manifest = json.load(f_f)
+                if not f_lustre:
+                    f_manifest["site"]["lustre"] = False
+                    with open(f_manifest_path, "w", encoding="utf-8") as f_f:
+                        json.dump(f_manifest, f_f)
+                with patch(
+                    "lsmiotool.lib.export.generateReports", return_value=True
+                ) as f_gen:
+                    f_code, f_err = self._archive(
+                        ["lsmio", "variants", "--source", f_run_root]
+                    )
+                self.assertEqual(f_code, 0, f_err)
+                f_gen.assert_called_once()
+                self.assertEqual(
+                    f_gen.call_args.kwargs.get("f_stripe_counts"), f_expected_stripes
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

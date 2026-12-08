@@ -1561,6 +1561,50 @@ class Launcher:
         return f_scheduler, f_partition
 
     @classmethod
+    def _resolveMemory(cls, f_profile: Any, f_point: Any = None) -> Optional[str]:
+        """Return the resolved shape's configured memory string (e.g. '0', '16gb'), or None."""
+        from lsmiotool.lib.site import EnvironmentResolver
+
+        f_resolved = f_profile
+        if isinstance(f_profile, str):
+            f_norm = f_profile.strip().lower()
+            if f_norm in ("slurm", "srun", "pbs", "aprun", "fake", "direct"):
+                return None
+            try:
+                f_resolved = EnvironmentResolver.resolveProfile(
+                    f_profile.strip().upper(),
+                    f_user=os.environ.get("USER") or "user",
+                    f_home=os.environ.get("HOME") or "/tmp",
+                )
+            except Exception as f_err:
+                raise LauncherError(
+                    f"Failed to resolve site profile string {f_profile!r}: {f_err}"
+                ) from f_err
+
+        f_shape = "small"
+        if f_point is not None:
+            _, f_ppn, _ = cls._extractPoint(f_point)
+            if f_ppn == 4:
+                f_shape = "large"
+
+        f_resources = (
+            f_resolved.get("resources")
+            if isinstance(f_resolved, dict)
+            else getattr(f_resolved, "resources", None)
+        )
+        if not isinstance(f_resources, dict):
+            return None
+        f_res_obj = f_resources.get(f_shape) or f_resources.get("small")
+        if f_res_obj is None:
+            return None
+        f_mem = (
+            f_res_obj.get("memory")
+            if isinstance(f_res_obj, dict)
+            else getattr(f_res_obj, "memory", None)
+        )
+        return (str(f_mem).strip() or None) if f_mem is not None else None
+
+    @classmethod
     def _extractCommandArgv(cls, f_command: Any) -> List[str]:
         """Extract validated argv tokens list from benchmark command or sequence.
 
@@ -1713,6 +1757,8 @@ class Launcher:
                 "--export=ALL",
                 "--kill-on-bad-exit=1",
             ]
+            if f_ppn == 1 and cls._resolveMemory(f_profile, f_point) == "0":
+                f_argv.append("--cpus-per-task=1")
             f_srun_mpi = cls._resolveSrunMpi(f_profile)
             if f_srun_mpi:
                 f_argv.append(f"--mpi={f_srun_mpi}")
@@ -1790,6 +1836,8 @@ class Launcher:
                 "--export=ALL",
                 "--kill-on-bad-exit=1",
             ]
+            if f_ppn == 1 and cls._resolveMemory(f_profile, f_point) == "0":
+                f_argv.append("--cpus-per-task=1")
             f_srun_mpi = cls._resolveSrunMpi(f_profile)
             if f_srun_mpi:
                 f_argv.append(f"--mpi={f_srun_mpi}")

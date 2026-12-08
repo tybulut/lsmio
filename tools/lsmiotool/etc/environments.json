@@ -360,7 +360,7 @@
             "queue": null,
             "partition": "standard",
             "qos": "standard",
-            "memory": null,
+            "memory": "0",
             "mail_mode": "END,FAIL",
             "pmem": null,
             "pvmem": null
@@ -370,7 +370,7 @@
             "queue": null,
             "partition": "standard",
             "qos": "standard",
-            "memory": null,
+            "memory": "0",
             "mail_mode": "END,FAIL",
             "pmem": null,
             "pvmem": null

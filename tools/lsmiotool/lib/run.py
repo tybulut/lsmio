@@ -4952,13 +4952,18 @@ class RunOrchestrator:
             f_ior = isIorArmId(f_arm_id)
             f_epocpp = isEpocppArmId(f_arm_id)
             f_kind = "epocpp" if f_epocpp else "ior" if f_ior else "lsm"
+            f_stripes = (
+                None
+                if getattr(f_ctxs[0]["plan"].profile, "lustre", True)
+                else (str(RunPlanner.NON_LUSTRE_STRIPE_COUNT),)
+            )
             try:
                 if not (
                     generateEpocppReports(f_dir)
                     if f_epocpp
                     else generateIorReports(f_dir)
                     if f_ior
-                    else generateReports(f_dir)
+                    else generateReports(f_dir, f_stripe_counts=f_stripes)
                 ):
                     self._reportProgress(
                         f_reporter,

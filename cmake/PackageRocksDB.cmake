@@ -13,7 +13,16 @@ if (NOT gflags_FOUND AND NOT TARGET gflags)
     GIT_PROGRESS   TRUE
   )
 
+  set(_lsmio_gflags_set_policy FALSE)
+  if (NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING
+        "Minimum CMake policy version for third-party deps with old cmake_minimum_required")
+    set(_lsmio_gflags_set_policy TRUE)
+  endif()
   FetchContent_MakeAvailable(gflags)
+  if (_lsmio_gflags_set_policy)
+    unset(CMAKE_POLICY_VERSION_MINIMUM CACHE)
+  endif()
 endif()
 
 # RocksDB

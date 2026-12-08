@@ -434,6 +434,111 @@ class LauncherTest(unittest.TestCase):
             self.assertNotIn("-p", f_argv)
             self.assertNotIn("standard", f_argv)
 
+    def testCirrusWholeNodeMemoryCpusPerTask(self) -> None:
+        """Cirrus sets memory='0' (--mem=0), so ppn=1 adds --cpus-per-task=1 to srun;
+        ppn=4 (large) and sites without memory='0' stay unchanged."""
+        f_cirrus = EnvironmentResolver.resolveProfile(
+            "CIRRUS", f_user="user", f_home="/home/e281/e281/user"
+        )
+        # 1. Cirrus small (ppn=1): both shared and rank-worker include --cpus-per-task=1
+        f_cirrus_small_shared = Launcher.buildSharedArgv(
+            f_cirrus, self.m_small_point, self.m_ior_command
+        )
+        self.assertEqual(
+            f_cirrus_small_shared[:9],
+            [
+                "srun",
+                "--export=ALL",
+                "--kill-on-bad-exit=1",
+                "--cpus-per-task=1",
+                "-n",
+                "8",
+                "-N",
+                "8",
+                "-p",
+            ],
+        )
+        f_cirrus_small_rank = Launcher.buildRankWorkerArgv(
+            f_cirrus,
+            self.m_small_point,
+            f_worker_executable="/epccfs/e281/e281/user/usr/bin/lsmioworker",
+            f_manifest_path="/epccfs/e281/e281/user/benchmark/runs/run1/manifest.json",
+            f_point_id="p0",
+            f_combination_desc="c4_b1M",
+        )
+        self.assertEqual(
+            f_cirrus_small_rank[:10],
+            [
+                "srun",
+                "--export=ALL",
+                "--kill-on-bad-exit=1",
+                "--cpus-per-task=1",
+                "-n",
+                "8",
+                "-N",
+                "8",
+                "-p",
+                "standard",
+            ],
+        )
+
+        # 2. Cirrus large (ppn=4): no --cpus-per-task=1
+        f_cirrus_large_shared = Launcher.buildSharedArgv(
+            f_cirrus, self.m_large_point, self.m_lmp_command
+        )
+        self.assertNotIn("--cpus-per-task=1", f_cirrus_large_shared)
+        f_cirrus_large_rank = Launcher.buildRankWorkerArgv(
+            f_cirrus,
+            self.m_large_point,
+            f_worker_executable="/epccfs/e281/e281/user/usr/bin/lsmioworker",
+            f_manifest_path="/epccfs/e281/e281/user/benchmark/runs/run1/manifest.json",
+            f_point_id="p1",
+            f_combination_desc="c4_b1M",
+        )
+        self.assertNotIn("--cpus-per-task=1", f_cirrus_large_rank)
+
+        # 3. String "CIRRUS" resolves memory="0"; bare "slurm" and dict forms covered
+        self.assertIn(
+            "--cpus-per-task=1",
+            Launcher.buildSharedArgv("CIRRUS", self.m_small_point, self.m_ior_command),
+        )
+        self.assertNotIn(
+            "--cpus-per-task=1",
+            Launcher.buildSharedArgv("slurm", self.m_small_point, self.m_ior_command),
+        )
+        f_dict_mem0 = {
+            "scheduler": "slurm",
+            "resources": {"small": {"memory": "0"}},
+        }
+        self.assertIn(
+            "--cpus-per-task=1",
+            Launcher.buildSharedArgv(
+                f_dict_mem0, self.m_small_point, self.m_ior_command
+            ),
+        )
+        self.assertIsNone(Launcher._resolveMemory({"scheduler": "slurm"}))
+        self.assertIsNone(
+            Launcher._resolveMemory({"scheduler": "slurm", "resources": {}})
+        )
+        self.assertIsNone(
+            Launcher._resolveMemory(
+                {"scheduler": "slurm", "resources": {"small": {"memory": "   "}}}
+            )
+        )
+        self.assertEqual(Launcher._resolveMemory(f_cirrus, self.m_large_point), "0")
+        self.assertEqual(Launcher._resolveMemory(f_cirrus), "0")
+
+        # 4. String site resolution works without USER/HOME in os.environ and wraps errors
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIn(
+                "--cpus-per-task=1",
+                Launcher.buildSharedArgv(
+                    "CIRRUS", self.m_small_point, self.m_ior_command
+                ),
+            )
+        with self.assertRaises(LauncherError):
+            Launcher._resolveMemory("UNKNOWN_SITE_9999")
+
     def testSrunMpiFromProfile(self) -> None:
         """srun_mpi adds --mpi=<type> to both srun forms; without it srun is left to the environment."""
         f_worker = "/tmp/usr/bin/lsmioworker"
