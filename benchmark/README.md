@@ -225,7 +225,7 @@ phase,read,0,134217728,95000,94900,95800,95700,95810,95808,128000,127900,130500,
 
 The 22 columns are `phase,<write|read>,<iteration>,<bytes>`, then a max and a min for each of the seven points in the order of the table (`<beforeOpenMax>,<beforeOpenMin>,<openDoneMax>,<openDoneMin>,<afterOpenMax>,<afterOpenMin>,<beforeCloseMax>,<beforeCloseMin>,<closeDoneMax>,<closeDoneMin>,<afterCloseMax>,<afterCloseMin>,<afterDeleteMax>,<afterDeleteMin>`), then `<openSpanMax>,<closeSpanMax>,<runSpanMax>,<fullSpanMax>`. In the example the write `afterOpen` is `0,0` by construction and each span is the difference of the points of some rank (the write `openSpanMax` 2150 is `-200 - -2350`). `<bytes>` is the world-total payload of one side (`keyCount x recordSize x` MPI world size) as an integer. A side that failed on any rank has no row, as it has no `iwrite,` or `iread,` row; a failed write skips the read side of that iteration, and the suite stops at its first failed iteration. A suite always prints its `Phases:` line, even with no rows.
 
-`lsmiotool` turns these rows into `lsm-phase-report.csv`; see the [Tools & Orchestration Guide](../tools/README.md#lsm-phase-reportcsv).
+`lsmiotool` turns these rows into `lsm-phase-report.csv`; see the [Tools & Orchestration Guide](../tools/README.md#lsm-phase-reportcsv). It does the same for the `Phases:` blocks of EPOC++ `--io-benchmark` logs, which it writes as `epocpp-phase-report.csv`; see the [EPOCpp Reports](../tools/README.md#epocpp-reports-lsmiotoollibepocppreport) section.
 
 ### 5.2 Header lines
 

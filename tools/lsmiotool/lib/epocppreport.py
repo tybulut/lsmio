@@ -60,6 +60,11 @@ outputs-<arm>/epocpp-report.csv, has a row per node count, combination and metri
   baseline: no run wrote anything), 'short' (or for the baseline 'unexpected') when
   one did not, 'unknown' when a run has no byte count.
 
+A bandwidth arm of an EPOC++ that prints 'Phases:' blocks (--io-benchmark) also gets
+outputs-<arm>/epocpp-phase-report.csv: one row per run log, block, iteration and side,
+with the points and windows of lsm-phase-report.csv (lsmiotool.lib.phasereport). It is
+rewritten with every epocpp-report.csv write and removed when no log holds a row.
+
 <dest>/epocpp-cost.csv has each backend's I/O cost per node count and combination: the
 Min() of its Runtime minus the Min() of the no-output baseline's.
 """
@@ -68,13 +73,16 @@ import csv
 import math
 import os
 import re
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from lsmiotool.lib import log
 from lsmiotool.lib.benchmarks import EpocppAdapter
+from lsmiotool.lib.data import readBmtoolLines
+from lsmiotool.lib.phasereport import EPOCPP_PHASE_REPORT_COLUMNS, epocppPhaseRows
 
 ARM_REPORT_FILE = "epocpp-report.csv"
 COST_REPORT_FILE = "epocpp-cost.csv"
+PHASE_REPORT_FILE = "epocpp-phase-report.csv"
 DECK_FILE = "input.deck"
 REPORT_HEADER = (
     "N",
@@ -208,11 +216,13 @@ def parseRunLog(f_text: str) -> RunResult:
     )
 
 
-def collectArmRuns(f_arm_dir: str) -> Dict[Tuple[int, int, str], List[RunResult]]:
-    """Every run of an arm's archive, by (nodes, stripes, block size)."""
-    f_runs: Dict[Tuple[int, int, str], List[RunResult]] = {}
+def _archiveLogs(f_arm_dir: str) -> Iterator[Tuple[int, str, str, int, str, str, str]]:
+    """The run logs of an arm's archive: (nodes, rf, bs, repeat, date, name, path).
+
+    Digit node dirs, non-symlink date dirs, names matching _OUT_RE, regular non-symlink files.
+    """
     if not os.path.isdir(f_arm_dir):
-        return f_runs
+        return
     for f_node in os.listdir(f_arm_dir):
         f_node_dir = os.path.join(f_arm_dir, f_node)
         if not f_node.isdigit() or not os.path.isdir(f_node_dir):
@@ -226,11 +236,24 @@ def collectArmRuns(f_arm_dir: str) -> Dict[Tuple[int, int, str], List[RunResult]
                 f_path = os.path.join(f_date_dir, f_name)
                 if f_m is None or os.path.islink(f_path) or not os.path.isfile(f_path):
                     continue
-                with open(f_path, encoding="utf-8", errors="replace") as f_f:
-                    f_result = parseRunLog(f_f.read())
-                f_runs.setdefault(
-                    (int(f_node), int(f_m.group("rf")), f_m.group("bs")), []
-                ).append(f_result)
+                yield (
+                    int(f_node),
+                    f_m.group("rf"),
+                    f_m.group("bs"),
+                    int(f_m.group("rep")),
+                    f_date,
+                    f_name,
+                    f_path,
+                )
+
+
+def collectArmRuns(f_arm_dir: str) -> Dict[Tuple[int, int, str], List[RunResult]]:
+    """Every run of an arm's archive, by (nodes, stripes, block size)."""
+    f_runs: Dict[Tuple[int, int, str], List[RunResult]] = {}
+    for f_node, f_rf, f_bs, _, _, _, f_path in _archiveLogs(f_arm_dir):
+        with open(f_path, encoding="utf-8", errors="replace") as f_f:
+            f_result = parseRunLog(f_f.read())
+        f_runs.setdefault((f_node, int(f_rf), f_bs), []).append(f_result)
     return f_runs
 
 
@@ -405,16 +428,76 @@ def _writeCsv(f_path: str, f_header: Sequence[str], f_rows: List[List[str]]) -> 
     os.replace(f_tmp, f_path)
 
 
+def armPhaseRows(f_arm_dir: str) -> List[Dict[str, str]]:
+    """Every phase row of an arm's archive, in report order; reads only, writes nothing.
+
+    Rows come from the logs' 'Phases:' blocks, ordered by node count, combination, date
+    directory and file name; a log without such a block gives none.
+    """
+    f_logs = sorted(
+        _archiveLogs(f_arm_dir),
+        key=lambda f_l: (
+            f_l[0],
+            _orderKey((f_l[0], int(f_l[1]), f_l[2]))[1],
+            f_l[4],
+            f_l[5],
+        ),
+    )
+    f_rows: List[Dict[str, str]] = []
+    for f_node, f_rf, f_bs, f_rep, f_date, f_name, f_path in f_logs:
+        f_source = f"{f_node}/{f_date}/{f_name}"
+        try:
+            f_lines = readBmtoolLines(f_path)
+        except OSError as f_error:
+            log.Console.warning(
+                f"{f_source}: rank log skipped, not readable: {f_error}"
+            )
+            continue
+        f_columns = {
+            "nodes": str(f_node),
+            "stripe": f_rf,
+            "block": f_bs,
+            "repeat": str(f_rep),
+        }
+        f_rows += epocppPhaseRows(f_lines, f_columns, f_source)
+    return f_rows
+
+
+def writeArmPhaseReport(f_arm_dir: str) -> Optional[str]:
+    """(Re)write outputs-<arm>/epocpp-phase-report.csv; its path, or None without rows (a
+    report left from before is then removed)."""
+    f_rows = armPhaseRows(f_arm_dir)
+    f_path = os.path.join(f_arm_dir, PHASE_REPORT_FILE)
+    if not f_rows:
+        if os.path.isfile(f_path):
+            os.remove(f_path)
+        return None
+    f_tmp = f_path + ".partial"
+    with open(
+        f_tmp, "w", newline="", encoding="utf-8", errors="surrogateescape"
+    ) as f_f:
+        f_writer = csv.DictWriter(
+            f_f, fieldnames=EPOCPP_PHASE_REPORT_COLUMNS, lineterminator="\n"
+        )
+        f_writer.writeheader()
+        f_writer.writerows(f_rows)
+    os.replace(f_tmp, f_path)
+    return f_path
+
+
 def writeArmReport(f_arm_dir: str) -> Optional[str]:
     """(Re)write outputs-<arm>/epocpp-report.csv; its path, or None without rows (a
-    report left from before is then removed)."""
+    report left from before is then removed). Either way the arm's
+    epocpp-phase-report.csv is rewritten too (writeArmPhaseReport)."""
     f_rows = armReportRows(f_arm_dir)
     f_path = os.path.join(f_arm_dir, ARM_REPORT_FILE)
     if not f_rows:
         if os.path.isfile(f_path):
             os.remove(f_path)
+        writeArmPhaseReport(f_arm_dir)
         return None
     _writeCsv(f_path, REPORT_HEADER, f_rows)
+    writeArmPhaseReport(f_arm_dir)
     return f_path
 
 
