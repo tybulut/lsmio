@@ -28,13 +28,16 @@
 # POSSIBILITY OF SUCH DAMAGE.
 #
 
-"""Phase report of the LSMIO benchmarks: lsm-phase-report.csv.
+"""Phase report of the LSMIO benchmarks: lsm-phase-report.csv, and the EPOC++ phase rows.
 
 A benchmark rank log prints, per suite, a 'Phases: <prefix>' block of 22-field
 'phase,<side>,<iteration>,<bytes>,<7 MAX/MIN offset pairs in us>,<4 span MAXes in us>' rows
 (lib/PhaseTimeline.cpp) next to the legacy 'iwrite,'/'iread,' rows. This module parses
 those rows and derives the ten windows of each record (full, open, open_done, data, close,
 close_done, delete, legacy, run, run_done) into a separate CSV; rows of other shapes are skipped.
+The module also builds the rows of EPOC++ '--io-benchmark' logs (epocppPhaseRows), whose
+'Phases:' blocks have the same shape. EPOC++ prints its older 'Phases-WRITE:' and
+'Phases-READ:' blocks too; their 'phase,' rows are another format and are ignored.
 It reads rank logs only; it never touches agg-*-report.csv, lsm-report.csv or
 lsm-report.json (INV-22), and it writes nothing when no log holds a phase row (INV-23).
 """
@@ -42,6 +45,7 @@ lsm-report.json (INV-22), and it writes nothing when no log holds a phase row (I
 import csv
 import os
 import re
+from collections.abc import Callable
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from lsmiotool.lib.data import readBmtoolLines
@@ -94,6 +98,13 @@ PHASE_REPORT_COLUMNS: Tuple[str, ...] = (
     + ("per_rank_path", "rocksdb_version", "leveldb_version", "source_log")
 )
 
+# Columns of the EPOC++ phase report: the point and window columns of PHASE_REPORT_COLUMNS
+EPOCPP_PHASE_REPORT_COLUMNS: tuple[str, ...] = (
+    ("nodes", "stripe", "block", "repeat", "prefix", "iteration", "side", "bytes")
+    + PHASE_REPORT_COLUMNS[7:41]
+    + ("legacy_row_us", "legacy_window", "legacy_check", "source_log")
+)
+
 # Header keys read from a log (first occurrence), as printed by bm_base.cpp and the engines
 _HEADER_KEYS = frozenset(
     (
@@ -120,6 +131,8 @@ _LEGACY_SLACK_US = 1000
 
 # Marks a block or legacy section that is skipped because it repeats an earlier one
 _SKIPPED = object()
+# Marks the block of an EPOC++ 'Phases-WRITE:'/'Phases-READ:' header, whose rows are ignored
+_FOREIGN = object()
 
 
 class PhaseRecord(NamedTuple):
@@ -151,6 +164,8 @@ class ParsedLog:
     def __init__(self) -> None:
         self.m_headers: Dict[str, str] = {}
         self.m_mpi_disabled = False
+        # True under EPOC++ '-m', False without it, None when the log does not say
+        self.m_synchronised: bool | None = None
         # Phases: block prefixes in log order; records per prefix keyed by (iteration, side)
         self.m_blocks: List[str] = []
         self.m_records: Dict[str, Dict[Tuple[int, str], PhaseRecord]] = {}
@@ -213,9 +228,14 @@ def parseRankLog(f_lines: Sequence[str], f_source: str = "log") -> ParsedLog:
     Malformed or repeated content is skipped with a warning naming f_source; nothing raises.
     The legacy block opened by 'Iteration-WRITE:'/'Iteration-READ:' stays open across the
     'access,...' and '------,...' header lines until 'Bench-*:' or the next block header.
+    A 'Phases-WRITE:'/'Phases-READ:' header (EPOC++) opens a foreign block: its 'phase,' rows
+    are ignored without a warning until the next 'Phases:' block. The first 'Synchronisation:'
+    line sets m_synchronised.
     """
     f_parsed = ParsedLog()
-    f_block: object = None  # current Phases prefix, None before any block, or _SKIPPED
+    f_seen_synchronisation = False
+    # current Phases prefix, None before any block, or _SKIPPED or _FOREIGN
+    f_block: object = None
     f_legacy: object = None  # current (side, prefix), None outside a block, or _SKIPPED
     for f_line in f_lines:
         f_text = f_line.strip()
@@ -224,6 +244,15 @@ def parseRankLog(f_lines: Sequence[str], f_source: str = "log") -> ParsedLog:
             f_parsed.m_mpi_disabled = True
         elif f_key in _HEADER_KEYS:
             f_parsed.m_headers.setdefault(f_key, f_value.strip())
+        elif f_key == "Synchronisation":
+            if not f_seen_synchronisation:
+                f_seen_synchronisation = True
+                if f_value.strip().startswith("-m"):
+                    f_parsed.m_synchronised = True
+                elif f_value.strip().startswith("none"):
+                    f_parsed.m_synchronised = False
+        elif f_key in ("Phases-WRITE", "Phases-READ"):
+            f_block = _FOREIGN
         elif f_key == "Phases":
             f_legacy = None
             f_prefix = _phasePrefix(f_text)
@@ -252,7 +281,7 @@ def parseRankLog(f_lines: Sequence[str], f_source: str = "log") -> ParsedLog:
                 Console.warning(
                     f"{f_source}: phase row before any 'Phases:' block ignored"
                 )
-            elif f_block is not _SKIPPED:
+            elif f_block is not _SKIPPED and f_block is not _FOREIGN:
                 _addRecord(f_parsed, str(f_block), f_text, f_source)
         elif isinstance(f_legacy, tuple):
             f_fields = f_text.split(",")
@@ -299,11 +328,34 @@ def _legacyInterval(f_bw: float, f_mib: float) -> Tuple[float, float]:
     return (f_lo, (f_mib + _LEGACY_HALF_STEP) * 10**6 / (f_bw - _LEGACY_HALF_STEP))
 
 
+def _lsmioWindow(f_record: PhaseRecord) -> int:
+    """Return the legacy window of an lsmio record: after_close max - after_open max."""
+    return f_record.max_us[_AFTER_CLOSE] - f_record.max_us[_AFTER_OPEN]
+
+
+def _epocppRunWindow(f_record: PhaseRecord) -> int:
+    """Return the run window: after_close max - before_open min (EPOC++ with '-m')."""
+    return f_record.max_us[_AFTER_CLOSE] - f_record.min_us[_BEFORE_OPEN]
+
+
+def _epocppRunDoneWindow(f_record: PhaseRecord) -> int:
+    """Return the run_done window: the longest rank's before-open to close-done span."""
+    return f_record.span_us[_RUN_SPAN]
+
+
 def _legacyChecks(
-    f_parsed: ParsedLog, f_prefix: str, f_side: str, f_records: Sequence[PhaseRecord]
+    f_parsed: ParsedLog,
+    f_prefix: str,
+    f_side: str,
+    f_records: Sequence[PhaseRecord],
+    f_barriers: bool,
+    f_window: Callable[[PhaseRecord], int],
 ) -> List[Tuple[str, str]]:
-    """Return (legacy_row_us, legacy_check) per record, which are in iteration order."""
-    f_barriers = f_parsed.m_headers.get("mpi-barrier") == "1" or f_parsed.m_mpi_disabled
+    """Return (legacy_row_us, legacy_check) per record, which are in iteration order.
+
+    f_barriers says whether the check applies; f_window gives the window of a record that the
+    'iwrite,'/'iread,' rows time.
+    """
     if not f_barriers:
         return [("", "n/a") for _ in f_records]
     f_rows = f_parsed.m_legacy.get((f_side, f_prefix), [])
@@ -315,7 +367,7 @@ def _legacyChecks(
             f_results.append(("", "n/a"))
             continue
         f_row_us = f_row.mib * 10**6 / f_row.bw
-        f_legacy_us = f_record.max_us[_AFTER_CLOSE] - f_record.max_us[_AFTER_OPEN]
+        f_legacy_us = f_window(f_record)
         f_lo, f_hi = _legacyInterval(f_row.bw, f_row.mib)
         f_inside = f_lo - _LEGACY_SLACK_US <= f_legacy_us <= f_hi + _LEGACY_SLACK_US
         f_status = "ok" if f_inside else "mismatch"
@@ -324,16 +376,16 @@ def _legacyChecks(
 
 
 def _logRows(
-    f_parsed: ParsedLog, f_set_columns: Dict[str, str], f_source_log: str
+    f_parsed: ParsedLog,
+    f_columns: Dict[str, str],
+    f_barriers: bool,
+    f_window: Callable[[PhaseRecord], int],
 ) -> List[Dict[str, str]]:
-    """Return the report rows of a source log: blocks in log order, iterations, write first."""
-    f_headers = f_parsed.m_headers
-    f_header_columns = {
-        "per_rank_path": f_headers.get("perRankPath", ""),
-        "rocksdb_version": f_headers.get("rocksdbVersion", ""),
-        "leveldb_version": f_headers.get("leveldbVersion", ""),
-        "source_log": f_source_log,
-    }
+    """Return the report rows of a source log: blocks in log order, iterations, write first.
+
+    f_columns holds the values every row carries besides its record's; f_barriers and f_window
+    are the legacy cross-check's inputs (see _legacyChecks).
+    """
     f_rows: List[Dict[str, str]] = []
     for f_prefix in f_parsed.m_blocks:
         f_by_key = f_parsed.m_records[f_prefix]
@@ -348,16 +400,14 @@ def _logRows(
             for f_side in _SIDES
             for f_record, f_check in zip(
                 f_sorted[f_side],
-                _legacyChecks(f_parsed, f_prefix, f_side, f_sorted[f_side]),
+                _legacyChecks(
+                    f_parsed, f_prefix, f_side, f_sorted[f_side], f_barriers, f_window
+                ),
             )
         }
         for f_key in sorted(f_by_key, key=_recordOrder):
             f_record = f_by_key[f_key]
-            f_rows.append(
-                _recordRow(
-                    f_record, f_checks[f_key], {**f_set_columns, **f_header_columns}
-                )
-            )
+            f_rows.append(_recordRow(f_record, f_checks[f_key], f_columns))
     return f_rows
 
 
@@ -431,12 +481,56 @@ def phaseRowsForSet(
             )
     if f_source is None:
         return []
-    f_set_columns = {"nodes": f_nodes, "stripe": f_stripe, "block": f_block}
-    f_rows = _logRows(f_source[1], f_set_columns, f_source[0])
+    f_parsed_source = f_source[1]
+    f_headers = f_parsed_source.m_headers
+    f_columns = {
+        "nodes": f_nodes,
+        "stripe": f_stripe,
+        "block": f_block,
+        "per_rank_path": f_headers.get("perRankPath", ""),
+        "rocksdb_version": f_headers.get("rocksdbVersion", ""),
+        "leveldb_version": f_headers.get("leveldbVersion", ""),
+        "source_log": f_source[0],
+    }
+    f_barriers = f_headers.get("mpi-barrier") == "1" or f_parsed_source.m_mpi_disabled
+    f_rows = _logRows(f_parsed_source, f_columns, f_barriers, _lsmioWindow)
     if any(f_row["legacy_check"] == "mismatch" for f_row in f_rows):
         Console.warning(
             f"Legacy window of {f_source[0]} disagrees with its iwrite/iread rows"
             f" (nodes {f_nodes}, stripe {f_stripe}, block {f_block})"
+        )
+    return f_rows
+
+
+def epocppPhaseRows(
+    f_lines: Sequence[str], f_columns: dict[str, str], f_source_log: str
+) -> list[dict[str, str]]:
+    """Return the phase rows of one EPOC++ run log; f_columns gives nodes, stripe, block, repeat.
+
+    The legacy cross-check compares the window EPOC++'s own 'iwrite,'/'iread,' rows time: run
+    under '-m' (every rank leaves the closing barrier together), run_done without it (each rank
+    times its own span and the longest counts), and no check when the log has no
+    'Synchronisation:' line. A log without a phase record gives no rows.
+    """
+    f_parsed = parseRankLog(f_lines, f_source_log)
+    if not f_parsed.hasRecords():
+        return []
+    f_synchronised = f_parsed.m_synchronised
+    if f_synchronised is None:
+        f_window_name, f_window = "", _epocppRunDoneWindow
+    elif f_synchronised:
+        f_window_name, f_window = "run", _epocppRunWindow
+    else:
+        f_window_name, f_window = "run_done", _epocppRunDoneWindow
+    f_row_columns = {
+        **f_columns,
+        "legacy_window": f_window_name,
+        "source_log": f_source_log,
+    }
+    f_rows = _logRows(f_parsed, f_row_columns, f_synchronised is not None, f_window)
+    if any(f_row["legacy_check"] == "mismatch" for f_row in f_rows):
+        Console.warning(
+            f"Legacy window of {f_source_log} disagrees with its iwrite/iread rows"
         )
     return f_rows
 

@@ -39,9 +39,11 @@ from unittest.mock import MagicMock, patch
 
 from lsmiotool.lib import phasereport
 from lsmiotool.lib.phasereport import (
+    EPOCPP_PHASE_REPORT_COLUMNS,
     LSM_PHASE_REPORT_FILE,
     PHASE_REPORT_COLUMNS,
     LegacyRow,
+    epocppPhaseRows,
     parseRankLog,
     phaseRowsForSet,
     writePhaseReport,
@@ -64,16 +66,17 @@ def timeline(
     f_data: int = 1000000,
     f_close: int = 500000,
     f_delete: int = 50000,
+    f_close_gap: int = 100,
 ) -> Timeline:
     """Return the timeline of one consistent rank (MIN == MAX) of a side that starts at f_start.
 
-    openDone and closeDone sit 100 us before the barrier exits that follow them.
+    openDone sits 100 us and closeDone f_close_gap us before the barrier exits that follow them.
     """
     f_after_open = f_start + f_open
     f_open_done = f_after_open - 100
     f_before_close = f_after_open + f_data
     f_after_close = f_before_close + f_close
-    f_close_done = f_after_close - 100
+    f_close_done = f_after_close - f_close_gap
     f_points = [
         f_start,
         f_open_done,
@@ -787,6 +790,22 @@ class PhaseReportTest(unittest.TestCase):
             f_results, _ = self.checkResults(rankLogLines([f_suite], f_header))
             self.assertEqual(f_results, [("", "n/a"), ("", "n/a")])
 
+    def testSynchronisationLineDoesNotChangeTheLsmioCheck(self) -> None:
+        # an lsmio log keeps the 'legacy' window and its barrier rule whatever
+        # an EPOC++ 'Synchronisation:' line says
+        f_suite = sampleSuite(f_iterations=1)
+        f_lines = rankLogLines([f_suite])
+        f_lines.insert(
+            1, "Synchronisation: none (no -m): the ranks were not synchronised"
+        )
+        f_results, f_warn = self.checkResults(f_lines)
+        self.assertEqual([f_r[1] for f_r in f_results], ["ok", "ok"])
+        f_warn.assert_not_called()
+        f_off = rankLogLines([f_suite], [" mpi-barrier: 0"])
+        f_off.insert(1, "Synchronisation: -m: every timed dump runs MPI_Barrier")
+        f_results, _ = self.checkResults(f_off)
+        self.assertEqual(f_results, [("", "n/a"), ("", "n/a")])
+
     def testCrossCheckRunsWithMpiDisabled(self) -> None:
         f_results, _ = self.checkResults(
             rankLogLines(
@@ -1094,6 +1113,392 @@ class PhaseReportTest(unittest.TestCase):
             sorted(os.listdir(f_out)),
             sorted(list(f_other_files) + [LSM_PHASE_REPORT_FILE]),
         )
+
+
+SYNC_M_LINE = (
+    "Synchronisation: -m: every timed dump and read-back runs MPI_Barrier before start, "
+    "after open, and before stop, so the windows are barrier-bracketed; each iteration's "
+    "duration is the slowest rank's window"
+)
+SYNC_NONE_LINE = (
+    "Synchronisation: none (no -m): the ranks were not synchronised; each iteration's "
+    "bandwidth uses the slowest rank's own duration, an upper bound on the aggregate "
+    "bandwidth. Spread-WRITE and Spread-READ list the ranks' min, median and max duration "
+    "per dump"
+)
+# The older EPOC++ blocks, verbatim from a real run: their rows also start with 'phase,'
+EPOCPP_PHASES_WRITE = [
+    "Phases-WRITE: POSIX:data",
+    (
+        "phase,dump,step,window_s,slow_rank,open_s,body_s,close_s,flush_s,endstep_s,"
+        "engclose_s,max_open_s,max_body_s,max_close_s"
+    ),
+    (
+        "phase,1,0,0.023906,0,0.000046,0.023844,0.000009,0.000000,0.000000,0.000000,"
+        "0.000068,0.023844,0.000009"
+    ),
+    (
+        "phase,2,1,0.021593,0,0.000090,0.021493,0.000007,0.000000,0.000000,0.000000,"
+        "0.000103,0.021493,0.000010"
+    ),
+]
+EPOCPP_PHASES_READ = [
+    "Phases-READ: POSIX:data (raw: no boundary setup, boundary_s is 0)",
+    "readphase,dump,step,window_s,slow_rank,boundary_s,max_boundary_s",
+    "readphase,1,0,0.005951,0,0.000000,0.000000",
+]
+EPOCPP_COLUMNS = {"nodes": "1", "stripe": "2", "block": "1M", "repeat": "1"}
+
+
+def epocppSuite(
+    f_prefix: str,
+    f_synchronised: bool,
+    f_iterations: int = 2,
+    f_bytes: int = 100 * ONE_MIB,
+    f_close_gap: int = 100,
+) -> tuple[str, list[str], list[str], list[str]]:
+    """Return a suite whose 'iwrite,'/'iread,' rows time the window EPOC++ times.
+
+    That is run (after_close max - before_open min) under '-m' and run_done without it. The
+    two differ by f_close_gap, the time from closeDone to the barrier exit after the close.
+    """
+    f_writes, f_reads, f_phases = [], [], []
+    for f_iteration in range(f_iterations):
+        f_write = timeline(10000 + f_iteration * 4000000, f_close_gap=f_close_gap)
+        f_read = timeline(f_write[0][6] + 100000, f_close_gap=f_close_gap)
+        for f_timeline, f_rows, f_name, f_side in (
+            (f_write, f_writes, "iwrite", "write"),
+            (f_read, f_reads, "iread", "read"),
+        ):
+            f_us = f_timeline[0][5] - f_timeline[1][0]
+            if not f_synchronised:
+                f_us = f_timeline[2][2]
+            f_rows.append(legacyRow(f_name, f_bytes, f_us))
+            f_phases.append(phaseRow(f_side, f_iteration, f_bytes, f_timeline))
+    return (f_prefix, f_writes, f_reads, f_phases)
+
+
+def epocppLog(
+    f_sync: Sequence[str],
+    f_suites: Sequence[tuple[str, Sequence[str], Sequence[str], Sequence[str]]],
+) -> list[str]:
+    """Render an EPOC++ log as IOContainer::benchmarkResults prints it.
+
+    The 'Synchronisation:' line, per suite the Iteration/Phases/Spread/Bench blocks of both
+    sides, and after all of them the 'Phases:' blocks.
+    """
+    f_lines = list(f_sync)
+    for f_prefix, f_writes, f_reads, _ in f_suites:
+        f_lines += ["", f"Iteration-WRITE: {f_prefix}"] + BM_HEADER + list(f_writes)
+        f_lines += [""] + EPOCPP_PHASES_WRITE
+        f_lines += [
+            "",
+            f"Spread-WRITE: {f_prefix}",
+            "spread,dump,step,min_s,median_s,max_s",
+        ]
+        f_lines += ["spread,1,0,0.023906,0.023906,0.023906"]
+        f_lines += ["", f"Bench-WRITE: {f_prefix}"] + BM_HEADER + ["write,1,1,1,1,1,1"]
+        f_lines += ["", f"Iteration-READ: {f_prefix}"] + BM_HEADER + list(f_reads)
+        f_lines += [""] + EPOCPP_PHASES_READ
+        f_lines += [
+            "",
+            f"Spread-READ: {f_prefix}",
+            "spread,dump,step,min_s,median_s,max_s",
+        ]
+        f_lines += ["", f"Bench-READ: {f_prefix}"] + BM_HEADER + ["read,1,1,1,1,1,1"]
+    for f_prefix, _, _, f_phases in f_suites:
+        f_lines += ["", f"Phases: {f_prefix}"] + list(f_phases)
+    return f_lines
+
+
+class EpocppPhaseRowsTest(unittest.TestCase):
+    """The foreign blocks, the Synchronisation line and the rows of an EPOC++ log."""
+
+    def rows(self, f_lines: Sequence[str]) -> tuple[list[dict[str, str]], MagicMock]:
+        """Return the rows of a log and the mocked Console.warning."""
+        with patch.object(phasereport.Console, "warning") as f_warn:
+            f_rows = epocppPhaseRows(
+                f_lines, EPOCPP_COLUMNS, "4/2026-12-08/out-r01.txt"
+            )
+        return f_rows, f_warn
+
+    def testColumnsOrder(self) -> None:
+        f_columns = EPOCPP_PHASE_REPORT_COLUMNS
+        self.assertEqual(len(f_columns), 46)
+        self.assertEqual(len(set(f_columns)), 46)
+        self.assertEqual(
+            f_columns[:8],
+            (
+                "nodes",
+                "stripe",
+                "block",
+                "repeat",
+                "prefix",
+                "iteration",
+                "side",
+                "bytes",
+            ),
+        )
+        self.assertEqual(f_columns[8:42], PHASE_REPORT_COLUMNS[7:41])
+        self.assertEqual(
+            f_columns[42:],
+            ("legacy_row_us", "legacy_window", "legacy_check", "source_log"),
+        )
+
+    # ---- parsing ----
+
+    def testForeignBlocksAreIgnoredSilently(self) -> None:
+        with patch.object(phasereport.Console, "warning") as f_warn:
+            f_parsed = parseRankLog(
+                [SYNC_M_LINE, ""] + EPOCPP_PHASES_WRITE + [""] + EPOCPP_PHASES_READ
+            )
+        f_warn.assert_not_called()
+        self.assertFalse(f_parsed.hasRecords())
+        self.assertEqual(f_parsed.m_blocks, [])
+
+    def testForeignBlockDoesNotJoinAnEarlierBlockAndTheNextBlockOpens(self) -> None:
+        f_row = phaseRow("write", 0, 1024, timeline(0))
+        f_next = phaseRow("read", 1, 1024, timeline(0))
+        with patch.object(phasereport.Console, "warning") as f_warn:
+            f_parsed = parseRankLog(
+                ["Phases: p", f_row]
+                + EPOCPP_PHASES_WRITE
+                + EPOCPP_PHASES_READ
+                + ["Phases: q", f_next]
+            )
+        f_warn.assert_not_called()
+        self.assertEqual(f_parsed.m_blocks, ["p", "q"])
+        self.assertEqual(list(f_parsed.m_records["p"]), [(0, "write")])
+        self.assertEqual(list(f_parsed.m_records["q"]), [(1, "read")])
+
+    def testForeignBlockKeepsTheLegacyBlockPaired(self) -> None:
+        f_parsed = parseRankLog(
+            ["Iteration-WRITE: p"]
+            + BM_HEADER
+            + ["iwrite,1.00,1.00,1.00,1.00,1,1"]
+            + EPOCPP_PHASES_WRITE
+            + ["iwrite,2.00,2.00,2.00,2.00,1,1"]
+        )
+        self.assertEqual(len(f_parsed.m_legacy[("write", "p")]), 2)
+
+    def testSynchronisationLine(self) -> None:
+        self.assertIs(parseRankLog([SYNC_M_LINE]).m_synchronised, True)
+        self.assertIs(parseRankLog([SYNC_NONE_LINE]).m_synchronised, False)
+        self.assertIsNone(parseRankLog(["Synchronisation: other"]).m_synchronised)
+        self.assertIsNone(parseRankLog(["Runtime = 1.39"]).m_synchronised)
+        # only the first line counts, even when it says nothing
+        f_first = parseRankLog([SYNC_M_LINE, SYNC_NONE_LINE])
+        self.assertIs(f_first.m_synchronised, True)
+        f_other = parseRankLog(["Synchronisation: other", SYNC_M_LINE])
+        self.assertIsNone(f_other.m_synchronised)
+
+    # ---- rows ----
+
+    def testRealLogWithMinusMPinsTheValues(self) -> None:
+        f_write0 = (
+            "phase,write,0,102043536,-68,-69,0,-22,0,0,23821,23821,23830,23830,"
+            "23837,23837,23839,23839,68,8,23899,23908"
+        )
+        f_read0 = (
+            "phase,read,0,102043536,1391400,1391400,1391417,1391417,1391417,1391417,"
+            "1397347,1397205,1397349,1397209,1397352,1397351,1397367,1397367,16,3,5949,5967"
+        )
+        f_write1 = (
+            "phase,write,1,102043488,-103,-103,0,-13,0,0,21479,21336,21486,21345,"
+            "21489,21489,21490,21490,103,9,21590,21594"
+        )
+        f_read1 = (
+            "phase,read,1,102043488,1261028,1261028,1261042,1261042,1261043,1261043,"
+            "1267129,1267105,1267131,1267107,1267133,1267133,1267145,1267144,13,1,6102,6116"
+        )
+        f_suite = (
+            "POSIX:data",
+            [
+                "iwrite,4070.79,4070.79,4070.79,97.32,42,1",
+                "iwrite,4506.84,4506.84,4506.84,97.32,42,1",
+            ],
+            [
+                "iread,16352.93,16352.93,16352.93,97.32,42,1",
+                "iread,15943.03,15943.03,15943.03,97.32,42,1",
+            ],
+            [f_write0, f_read0, f_write1, f_read1],
+        )
+        f_rows, f_warn = self.rows(epocppLog([SYNC_M_LINE], [f_suite]))
+        f_warn.assert_not_called()
+        self.assertEqual(
+            [(f_r["side"], f_r["iteration"]) for f_r in f_rows],
+            [("write", "0"), ("read", "0"), ("write", "1"), ("read", "1")],
+        )
+        for f_row in f_rows:
+            self.assertEqual(set(f_row), set(EPOCPP_PHASE_REPORT_COLUMNS))
+            self.assertEqual(f_row["source_log"], "4/2026-12-08/out-r01.txt")
+            self.assertEqual(f_row["prefix"], "POSIX:data")
+            self.assertEqual(f_row["legacy_window"], "run")
+            self.assertEqual(f_row["legacy_check"], "ok")
+            self.assertEqual(
+                (f_row["nodes"], f_row["stripe"], f_row["block"], f_row["repeat"]),
+                ("1", "2", "1M", "1"),
+            )
+        f_w0, f_r0, f_w1, _ = f_rows
+        self.assertEqual(f_w0["bytes"], "102043536")
+        self.assertEqual(
+            (
+                f_w0["run_us"],
+                f_w0["legacy_us"],
+                f_w0["open_us"],
+                f_w0["run_done_us"],
+                f_w0["full_us"],
+                f_w0["legacy_row_us"],
+            ),
+            ("23906", "23837", "69", "23899", "23908", "23907"),
+        )
+        self.assertEqual((f_w1["run_us"], f_w1["legacy_row_us"]), ("21592", "21594"))
+        self.assertEqual((f_r0["run_us"], f_r0["legacy_row_us"]), ("5952", "5951"))
+
+    def testRealLogWithoutMinusMPinsTheValues(self) -> None:
+        f_suite = (
+            "POSIX:data",
+            ["iwrite,4165.76,4165.76,4165.76,97.32,42,1"],
+            ["iread,16257.32,16257.32,16257.32,97.32,42,1"],
+            [
+                (
+                    "phase,write,0,102043536,-44,-64,0,0,0,0,23311,23215,23316,23223,"
+                    "23316,23223,23318,23226,64,8,23361,23362"
+                ),
+                (
+                    "phase,read,0,102043536,1446406,1446388,1446425,1446406,1446426,"
+                    "1446406,1452391,1452338,1452393,1452341,1452393,1452341,1452428,"
+                    "1452409,19,2,5986,6040"
+                ),
+            ],
+        )
+        f_rows, f_warn = self.rows(epocppLog([SYNC_NONE_LINE], [f_suite]))
+        f_warn.assert_not_called()
+        self.assertEqual(
+            [
+                (
+                    f_r["side"],
+                    f_r["legacy_window"],
+                    f_r["legacy_check"],
+                    f_r["legacy_row_us"],
+                    f_r["run_done_us"],
+                )
+                for f_r in f_rows
+            ],
+            [
+                ("write", "run_done", "ok", "23362", "23361"),
+                ("read", "run_done", "ok", "5986", "5986"),
+            ],
+        )
+
+    def testMismatchGivesOneWarningNamingTheLog(self) -> None:
+        f_bytes = 100 * ONE_MIB
+        f_suite = (
+            "p",
+            [legacyRow("iwrite", f_bytes, 1500000 + 1500)] * 2,
+            [],
+            [
+                phaseRow("write", 0, f_bytes, windowRow(1500000)),
+                phaseRow("write", 1, f_bytes, windowRow(1500000)),
+            ],
+        )
+        f_rows, f_warn = self.rows(epocppLog([SYNC_M_LINE], [f_suite]))
+        self.assertEqual([f_r["legacy_check"] for f_r in f_rows], ["mismatch"] * 2)
+        self.assertEqual(f_warn.call_count, 1)
+        self.assertIn("4/2026-12-08/out-r01.txt", f_warn.call_args.args[0])
+        self.assertIn("disagrees", f_warn.call_args.args[0])
+
+    def testSyntheticSuitesAreOkUnderBothWindows(self) -> None:
+        for f_sync, f_flag, f_window in (
+            (SYNC_M_LINE, True, "run"),
+            (SYNC_NONE_LINE, False, "run_done"),
+        ):
+            f_rows, f_warn = self.rows(epocppLog([f_sync], [epocppSuite("p", f_flag)]))
+            f_warn.assert_not_called()
+            self.assertEqual(len(f_rows), 4)
+            self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"ok"})
+            self.assertEqual({f_r["legacy_window"] for f_r in f_rows}, {f_window})
+
+    def testWindowChoiceFollowsTheSynchronisationLine(self) -> None:
+        # closeDone sits 5 ms before the barrier exit, so run exceeds run_done by 5 ms
+        for f_sync, f_flag, f_window, f_other in (
+            (SYNC_M_LINE, True, "run", SYNC_NONE_LINE),
+            (SYNC_NONE_LINE, False, "run_done", SYNC_M_LINE),
+        ):
+            f_suite = epocppSuite("p", f_flag, f_close_gap=5000)
+            f_rows, f_warn = self.rows(epocppLog([f_sync], [f_suite]))
+            f_warn.assert_not_called()
+            self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"ok"})
+            self.assertEqual({f_r["legacy_window"] for f_r in f_rows}, {f_window})
+            f_rows, f_warn = self.rows(epocppLog([f_other], [f_suite]))
+            self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"mismatch"})
+            self.assertEqual(f_warn.call_count, 1)
+
+    def testUnpairedWhenTheIwriteCountDiffers(self) -> None:
+        f_suite = epocppSuite("p", True)
+        f_short = (f_suite[0], f_suite[1][:1], f_suite[2], f_suite[3])
+        f_rows, _ = self.rows(epocppLog([SYNC_M_LINE], [f_short]))
+        f_checks = [(f_r["side"], f_r["legacy_check"]) for f_r in f_rows]
+        self.assertEqual(
+            f_checks,
+            [
+                ("write", "unpaired"),
+                ("read", "ok"),
+                ("write", "unpaired"),
+                ("read", "ok"),
+            ],
+        )
+
+    def testNotApplicableWithoutSynchronisationLine(self) -> None:
+        f_rows, f_warn = self.rows(epocppLog([], [epocppSuite("p", True)]))
+        f_warn.assert_not_called()
+        self.assertEqual(len(f_rows), 4)
+        for f_row in f_rows:
+            self.assertEqual(
+                (f_row["legacy_window"], f_row["legacy_row_us"], f_row["legacy_check"]),
+                ("", "", "n/a"),
+            )
+
+    def testNotApplicableForAnUnreadableBandwidth(self) -> None:
+        f_suite = epocppSuite("p", False, f_iterations=1)
+        f_bad = (f_suite[0], ["iwrite,n/a,x,x,x,1,1"], f_suite[2], f_suite[3])
+        f_rows, _ = self.rows(epocppLog([SYNC_NONE_LINE], [f_bad]))
+        self.assertEqual(
+            [(f_r["side"], f_r["legacy_check"]) for f_r in f_rows],
+            [("write", "n/a"), ("read", "ok")],
+        )
+        self.assertEqual(f_rows[0]["legacy_row_us"], "")
+
+    def testTwoOutputBlocksPairWithTheirOwnRowsInLogOrder(self) -> None:
+        f_first = epocppSuite("POSIX:data", True, f_iterations=1)
+        f_second = epocppSuite(
+            "Native:data", True, f_iterations=1, f_bytes=50 * ONE_MIB
+        )
+        f_rows, f_warn = self.rows(epocppLog([SYNC_M_LINE], [f_first, f_second]))
+        f_warn.assert_not_called()
+        self.assertEqual(
+            [(f_r["prefix"], f_r["side"], f_r["legacy_check"]) for f_r in f_rows],
+            [
+                ("POSIX:data", "write", "ok"),
+                ("POSIX:data", "read", "ok"),
+                ("Native:data", "write", "ok"),
+                ("Native:data", "read", "ok"),
+            ],
+        )
+        self.assertEqual(
+            [f_r["bytes"] for f_r in f_rows],
+            [str(100 * ONE_MIB)] * 2 + [str(50 * ONE_MIB)] * 2,
+        )
+
+    def testNoRecordsGiveNoRows(self) -> None:
+        # EPOC++ always prints the block header, also for a block without rows
+        f_suite = ("p", [], [], [])
+        f_rows, f_warn = self.rows(epocppLog([SYNC_M_LINE], [f_suite]))
+        self.assertEqual(f_rows, [])
+        f_warn.assert_not_called()
+        f_rows, f_warn = self.rows([SYNC_M_LINE, ""] + EPOCPP_PHASES_WRITE)
+        self.assertEqual(f_rows, [])
+        f_warn.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -52,6 +52,12 @@ from lsmiotool.lib.cli import (
     parseCompareArguments,
     parseParseArguments,
 )
+from lsmiotool.test.parse.PhaseReportTest import (
+    SYNC_M_LINE,
+    SYNC_NONE_LINE,
+    epocppLog,
+    epocppSuite,
+)
 
 _SHARE_ROOT = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "..", "share")
@@ -819,6 +825,297 @@ class EpocppReportTest(EpocppArchiveFixture):
             )
         )
         self.assertIn(epocppreport.COST_REPORT_FILE, f_out.getvalue())
+
+
+def _phaseLog(f_synchronised: bool = True, f_phases: bool = True) -> str:
+    """An EPOC++ --io-benchmark log in the real layout; f_phases False drops the 'Phases:'
+    blocks (the 'Phases-WRITE:' blocks stay), as in logs of the earlier EPOC++."""
+    f_sync = [SYNC_M_LINE if f_synchronised else SYNC_NONE_LINE]
+    f_lines = epocppLog(f_sync, [epocppSuite("POSIX:data", f_synchronised)])
+    if not f_phases:
+        f_lines = f_lines[: f_lines.index("Phases: POSIX:data") - 1]
+    return "\n".join(f_lines) + "\nRuntime = 30.000000\n"
+
+
+class EpocppPhaseReportTest(EpocppArchiveFixture):
+    """epocpp-phase-report.csv: the archive walk, the order, the writer and its hook."""
+
+    ROWS_PER_LOG = 4  # 2 iterations x 2 sides, one output block
+
+    def _put(
+        self,
+        f_arm_dir: str,
+        f_node: str,
+        f_date: str,
+        f_rf: int,
+        f_bs: str,
+        f_rep: int,
+        f_text: str,
+    ) -> str:
+        f_dir = os.path.join(f_arm_dir, f_node, f_date)
+        os.makedirs(f_dir, exist_ok=True)
+        f_path = os.path.join(
+            f_dir,
+            f"out-epocpp-posix-bw-{f_rf}-{f_bs}-{f_date}-node042-r{f_rep:02d}.txt",
+        )
+        with open(f_path, "w", encoding="utf-8") as f_f:
+            f_f.write(f_text)
+        return f_path
+
+    def _armDir(self) -> str:
+        f_dir = os.path.join(self.m_scale, "outputs-epocpp-posix-bw")
+        os.makedirs(f_dir)
+        return f_dir
+
+    def _warnings(self) -> MagicMock:
+        f_patch = patch.object(epocppreport.log.Console, "warning")
+        f_warn = f_patch.start()
+        self.addCleanup(f_patch.stop)
+        return f_warn
+
+    def testRowsFollowTheReportOrderAndCarryTheirKeys(self) -> None:
+        f_arm = self._armDir()
+        f_log = _phaseLog()
+        # Written out of order; the date dir sorts after the file name of an earlier one
+        self._put(f_arm, "4", "2026-10-19", 16, "8M", 1, f_log)
+        self._put(f_arm, "2", "2026-10-19", 16, "1M", 2, f_log)
+        self._put(f_arm, "2", "2026-10-19", 4, "1M", 1, f_log)
+        self._put(f_arm, "2", "2026-10-19", 4, "64K", 1, f_log)
+        self._put(f_arm, "2", "2026-10-19", 4, "1M", 2, f_log)
+        self._put(f_arm, "10", "2026-10-19", 4, "1M", 1, f_log)
+        f_warn = self._warnings()
+        f_rows = epocppreport.armPhaseRows(f_arm)
+        f_warn.assert_not_called()
+        self.assertEqual(len(f_rows), 6 * self.ROWS_PER_LOG)
+        f_keys: list[tuple[str, str, str, str]] = []
+        for f_row in f_rows:
+            f_key = (f_row["nodes"], f_row["stripe"], f_row["block"], f_row["repeat"])
+            if not f_keys or f_keys[-1] != f_key:
+                f_keys.append(f_key)
+        self.assertEqual(
+            f_keys,
+            [
+                ("2", "4", "1M", "1"),
+                ("2", "4", "1M", "2"),
+                ("2", "4", "64K", "1"),
+                ("2", "16", "1M", "2"),
+                ("4", "16", "8M", "1"),
+                ("10", "4", "1M", "1"),
+            ],
+        )
+        f_first = f_rows[0]
+        self.assertEqual(
+            f_first["source_log"],
+            "2/2026-10-19/out-epocpp-posix-bw-4-1M-2026-10-19-node042-r01.txt",
+        )
+        self.assertEqual(
+            [(f_r["iteration"], f_r["side"]) for f_r in f_rows[:4]],
+            [("0", "write"), ("0", "read"), ("1", "write"), ("1", "read")],
+        )
+        self.assertEqual(
+            {f_r["legacy_window"] for f_r in f_rows[: 2 * self.ROWS_PER_LOG]}, {"run"}
+        )
+
+    def testSameRepeatInTwoDateDirsGivesBothLogsInDateOrder(self) -> None:
+        f_arm = self._armDir()
+        f_log = _phaseLog()
+        self._put(f_arm, "2", "2026-10-21", 4, "1M", 1, f_log)
+        self._put(f_arm, "2", "2026-10-19", 4, "1M", 1, f_log)
+        f_rows = epocppreport.armPhaseRows(f_arm)
+        self.assertEqual(len(f_rows), 2 * self.ROWS_PER_LOG)
+        f_logs = []
+        for f_row in f_rows:
+            if not f_logs or f_logs[-1] != f_row["source_log"]:
+                f_logs.append(f_row["source_log"])
+        self.assertEqual(
+            f_logs,
+            [
+                "2/2026-10-19/out-epocpp-posix-bw-4-1M-2026-10-19-node042-r01.txt",
+                "2/2026-10-21/out-epocpp-posix-bw-4-1M-2026-10-21-node042-r01.txt",
+            ],
+        )
+        self.assertEqual({f_r["repeat"] for f_r in f_rows}, {"1"})
+
+    def testLogsWithoutPhasesGiveNoRowAndNoWarning(self) -> None:
+        f_arm = self._armDir()
+        self._put(f_arm, "2", "2026-10-19", 4, "1M", 1, _phaseLog(f_phases=False))
+        self._put(f_arm, "2", "2026-10-19", 4, "1M", 2, _phaseLog(False))
+        self._put(f_arm, "2", "2026-10-19", 4, "1M", 3, _phaseLog(f_phases=False))
+        f_warn = self._warnings()
+        f_rows = epocppreport.armPhaseRows(f_arm)
+        f_warn.assert_not_called()
+        # Only the log with a 'Phases:' block gives rows
+        self.assertEqual(len(f_rows), self.ROWS_PER_LOG)
+        self.assertEqual({f_r["repeat"] for f_r in f_rows}, {"2"})
+        self.assertEqual({f_r["legacy_window"] for f_r in f_rows}, {"run_done"})
+
+    def testArmsWithoutRowsWriteNothing(self) -> None:
+        f_wall = self._arm(
+            "epocpp-posix", "POSIX", {(2, 4, "1M"): [_log(15.0, self.m_payload)]}
+        )
+        f_empty = os.path.join(self.m_scale, "outputs-epocpp-empty")
+        os.makedirs(f_empty)
+        f_missing = os.path.join(self.m_scale, "outputs-epocpp-missing")
+        f_bw = self._armDir()
+        self._put(f_bw, "2", "2026-10-19", 4, "1M", 1, _phaseLog(f_phases=False))
+        for f_dir in (f_wall, f_empty, f_missing, f_bw):
+            with self.subTest(f_dir=os.path.basename(f_dir)):
+                self.assertEqual(epocppreport.armPhaseRows(f_dir), [])
+                self.assertIsNone(epocppreport.writeArmPhaseReport(f_dir))
+                self.assertFalse(
+                    os.path.exists(os.path.join(f_dir, epocppreport.PHASE_REPORT_FILE))
+                )
+
+    def testStaleReportIsRemovedOrOverwritten(self) -> None:
+        f_arm = self._armDir()
+        f_path = os.path.join(f_arm, epocppreport.PHASE_REPORT_FILE)
+        with open(f_path, "w", encoding="utf-8") as f_f:
+            f_f.write("stale\n")
+        self.assertIsNone(epocppreport.writeArmPhaseReport(f_arm))
+        self.assertFalse(os.path.exists(f_path))
+
+        self._put(f_arm, "2", "2026-10-19", 4, "1M", 1, _phaseLog())
+        with open(f_path, "w", encoding="utf-8") as f_f:
+            f_f.write("stale\n")
+        self.assertEqual(epocppreport.writeArmPhaseReport(f_arm), f_path)
+        f_rows = _rows(f_path)
+        self.assertEqual(len(f_rows), self.ROWS_PER_LOG)
+        with open(f_path, encoding="utf-8") as f_f:
+            self.assertEqual(
+                f_f.readline().rstrip("\n").split(","),
+                list(epocppreport.EPOCPP_PHASE_REPORT_COLUMNS),
+            )
+        self.assertEqual(len(epocppreport.EPOCPP_PHASE_REPORT_COLUMNS), 46)
+        self.assertFalse(os.path.exists(f_path + ".partial"))
+
+    def testFilesTheArchiveWalkSkipsAreSkipped(self) -> None:
+        f_arm = self._armDir()
+        f_log = _phaseLog()
+        f_real = self._put(f_arm, "2", "2026-10-19", 4, "1M", 1, f_log)
+        f_elsewhere = os.path.join(self.m_dir, "elsewhere")
+        os.makedirs(os.path.join(f_elsewhere, "2026-10-20"))
+        with open(os.path.join(f_elsewhere, "2026-10-20", "x"), "w") as f_f:
+            f_f.write("x")
+        f_date_dir = os.path.dirname(f_real)
+        # A symlinked log, a name that is no run log, the deck, a file where a dir goes
+        os.symlink(
+            f_real,
+            os.path.join(
+                f_date_dir, "out-epocpp-posix-bw-4-1M-2026-10-19-node043-r02.txt"
+            ),
+        )
+        for f_name in ("notes.txt", "out-epocpp-posix-bw-4-1M-r03.txt"):
+            with open(os.path.join(f_date_dir, f_name), "w") as f_f:
+                f_f.write(f_log)
+        with open(os.path.join(f_arm, "2", "input.deck"), "w") as f_f:
+            f_f.write(f_log)
+        # A symlinked date dir and a non-digit node dir, both holding a valid log
+        os.symlink(f_date_dir, os.path.join(f_arm, "2", "2026-10-22"))
+        self._put(f_arm, "node", "2026-10-19", 4, "1M", 4, f_log)
+        f_warn = self._warnings()
+        f_rows = epocppreport.armPhaseRows(f_arm)
+        f_warn.assert_not_called()
+        self.assertEqual(len(f_rows), self.ROWS_PER_LOG)
+        self.assertEqual({f_r["repeat"] for f_r in f_rows}, {"1"})
+
+    def testUnreadableLogIsSkippedWithAWarning(self) -> None:
+        f_arm = self._armDir()
+        f_log = _phaseLog()
+        f_bad = self._put(f_arm, "2", "2026-10-19", 4, "1M", 1, f_log)
+        self._put(f_arm, "2", "2026-10-19", 4, "1M", 2, f_log)
+        f_read = epocppreport.readBmtoolLines
+
+        def _fail(f_path: str) -> list[str]:
+            if f_path == f_bad:
+                raise OSError("no access")
+            return f_read(f_path)
+
+        f_warn = self._warnings()
+        with patch.object(epocppreport, "readBmtoolLines", side_effect=_fail):
+            f_rows = epocppreport.armPhaseRows(f_arm)
+        self.assertEqual({f_r["repeat"] for f_r in f_rows}, {"2"})
+        self.assertEqual(len(f_rows), self.ROWS_PER_LOG)
+        f_warn.assert_called_once_with(
+            "2/2026-10-19/out-epocpp-posix-bw-4-1M-2026-10-19-node042-r01.txt: "
+            "rank log skipped, not readable: no access"
+        )
+
+    def testWriteArmReportWritesBothFiles(self) -> None:
+        f_arm = self._arm(
+            "epocpp-posix-bw",
+            "POSIX-BW",
+            {(2, 4, "1M"): [_phaseLog(), _phaseLog(False)]},
+        )
+        f_path = epocppreport.writeArmReport(f_arm)
+        self.assertEqual(f_path, os.path.join(f_arm, epocppreport.ARM_REPORT_FILE))
+        f_phase = os.path.join(f_arm, epocppreport.PHASE_REPORT_FILE)
+        self.assertEqual(len(_rows(f_phase)), 2 * self.ROWS_PER_LOG)
+        self.assertEqual({f_r["legacy_check"] for f_r in _rows(f_phase)}, {"ok"})
+
+    def testWriteArmReportWithoutReportRowsStillRunsThePhaseStep(self) -> None:
+        f_arm = self._armDir()
+        self._put(f_arm, "2", "2026-10-19", 4, "1M", 1, _phaseLog())
+        f_report = os.path.join(f_arm, epocppreport.ARM_REPORT_FILE)
+        with open(f_report, "w", encoding="utf-8") as f_f:
+            f_f.write("stale\n")
+        with patch.object(epocppreport, "armReportRows", return_value=[]):
+            self.assertIsNone(epocppreport.writeArmReport(f_arm))
+        self.assertFalse(os.path.exists(f_report))
+        self.assertEqual(
+            len(_rows(os.path.join(f_arm, epocppreport.PHASE_REPORT_FILE))),
+            self.ROWS_PER_LOG,
+        )
+
+    def testArmReportIsTheSameWithAndWithoutPhaseBlocks(self) -> None:
+        f_with = self._arm(
+            "epocpp-posix-bw",
+            "POSIX-BW",
+            {(2, 4, "1M"): [_phaseLog(), _phaseLog(False)]},
+        )
+        f_without_scale = os.path.join(self.m_dir, "stripped")
+        f_without = os.path.join(f_without_scale, "outputs-epocpp-posix-bw")
+        shutil.copytree(f_with, f_without)
+        for f_dir, _, f_names in os.walk(f_without):
+            for f_name in f_names:
+                if f_name.startswith("out-"):
+                    f_path = os.path.join(f_dir, f_name)
+                    with open(f_path, encoding="utf-8") as f_f:
+                        f_text = f_f.read()
+                    with open(f_path, "w", encoding="utf-8") as f_f:
+                        f_f.write(f_text[: f_text.index("\nPhases: ")] + "\n")
+        for f_arm in (f_with, f_without):
+            epocppreport.writeArmReport(f_arm)
+        self.assertEqual(
+            len(_rows(os.path.join(f_with, epocppreport.PHASE_REPORT_FILE))),
+            2 * self.ROWS_PER_LOG,
+        )
+        self.assertFalse(
+            os.path.exists(os.path.join(f_without, epocppreport.PHASE_REPORT_FILE))
+        )
+        with (
+            open(os.path.join(f_with, epocppreport.ARM_REPORT_FILE), "rb") as f_a,
+            open(os.path.join(f_without, epocppreport.ARM_REPORT_FILE), "rb") as f_b,
+        ):
+            self.assertEqual(f_a.read(), f_b.read())
+
+    def testParseEpocppBackendsWritesThePhaseReport(self) -> None:
+        f_arm = self._arm(
+            "epocpp-posix-bw",
+            "POSIX-BW",
+            {(2, 4, "1M"): [_phaseLog(), _phaseLog(False)]},
+        )
+        f_req = parseParseArguments(
+            ["parse", "epocpp", "backends", "small", "--output-dir", self.m_scale]
+        )
+        with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
+            self.assertEqual(main.ParseMain(f_request=f_req).run(), 0)
+        self.assertEqual(
+            len(_rows(os.path.join(f_arm, epocppreport.PHASE_REPORT_FILE))),
+            2 * self.ROWS_PER_LOG,
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(f_arm, epocppreport.ARM_REPORT_FILE))
+        )
 
 
 class EpocppCommandLineTest(unittest.TestCase):
