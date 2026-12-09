@@ -108,8 +108,11 @@ COST_HEADER = (
 BASELINE_ARM = "epocpp-baseline"
 # epocpp-cost.csv lists backends in run order (arms.DEFAULT_EPOCPP_BACKENDS)
 BACKEND_ORDER: Tuple[str, ...] = ("posix", "adios2", "plugin", "native")
-# The 6 combinations in run order (RunPlanner.ORDERED_COMBINATIONS)
+# The combinations in run order (non-Lustre stripe=1 + RunPlanner.ORDERED_COMBINATIONS)
 COMBINATION_ORDER: Tuple[Tuple[int, str], ...] = (
+    (1, "1M"),
+    (1, "64K"),
+    (1, "8M"),
     (4, "1M"),
     (4, "64K"),
     (4, "8M"),

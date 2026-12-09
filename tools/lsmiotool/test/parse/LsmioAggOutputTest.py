@@ -597,6 +597,134 @@ class LsmioAggOutputGapTest(unittest.TestCase):
         self.assertIn("Failed to generate report", warning.call_args.args[0])
         self.assertIn("boom", warning.call_args.args[0])
 
+    def testStripeCountsLimitsAggregationAndSuppressesMissingStripeWarnings(
+        self,
+    ) -> None:
+        """Off-Lustre runs pass f_stripe_counts=('1',) so missing stripe-4/16 logs do not warn."""
+        from lsmiotool.lib.export import generateReports
+
+        f_body = (
+            "access,max(MiB)/s,min(MiB/s),mean(MiB/s),total(MiB),total(Ops),iter\n"
+            "write,100.0,100.0,100.0,1024,1024,10\n"
+            "read,200.0,200.0,200.0,1024,1024,10\n"
+        )
+        for f_block in ("1M", "64K", "8M"):
+            f_path = os.path.join(
+                self.m_root,
+                "4",
+                LAYOUT_DATE,
+                f"out-native-1-{f_block}-{LAYOUT_DATE}-node000-0.txt",
+            )
+            os.makedirs(os.path.dirname(f_path), exist_ok=True)
+            with open(f_path, "w", encoding="utf-8") as f_f:
+                f_f.write(f_body)
+
+        with patch.object(output.Console, "warning") as f_warning:
+            self.assertTrue(generateReports(self.m_root, f_stripe_counts=("1",)))
+
+        f_warning.assert_not_called()
+        for f_block in ("1M", "64K", "8M"):
+            self.assertTrue(
+                os.path.isfile(
+                    os.path.join(self.m_root, "4", f"agg-1-{f_block}-report.csv")
+                )
+            )
+            for f_other in ("4", "16"):
+                self.assertFalse(
+                    os.path.isfile(
+                        os.path.join(
+                            self.m_root, "4", f"agg-{f_other}-{f_block}-report.csv"
+                        )
+                    )
+                )
+        f_report = os.path.join(self.m_root, "lsm-report.csv")
+        self.assertTrue(os.path.isfile(f_report))
+        with open(f_report, "r", encoding="utf-8") as f_f:
+            f_rows = [f_line.strip() for f_line in f_f if f_line.strip()]
+        self.assertTrue(any(f_row.startswith("4,1,1M,") for f_row in f_rows))
+
+    def testAutoDetectsStripeOneMixedAndPartialLustreArchives(self) -> None:
+        """f_stripe_counts=None auto-detects ('1',) for Cirrus-only, ('1','4','16') for mixed,
+        and ('4','16') for partial Lustre archives."""
+        f_body = (
+            "access,max(MiB)/s,min(MiB/s),mean(MiB/s),total(MiB),total(Ops),iter\n"
+            "write,100.0,100.0,100.0,1024,1024,10\n"
+            "read,200.0,200.0,200.0,1024,1024,10\n"
+        )
+
+        # 1. Cirrus-only ('1') archive: aggregates agg-1-* with zero warnings
+        f_cirrus_dir = os.path.join(self.m_root, "cirrus-only")
+        for f_block in ("1M", "64K", "8M"):
+            f_path = os.path.join(
+                f_cirrus_dir,
+                "4",
+                LAYOUT_DATE,
+                f"out-native-1-{f_block}-{LAYOUT_DATE}-node000-0.txt",
+            )
+            os.makedirs(os.path.dirname(f_path), exist_ok=True)
+            with open(f_path, "w", encoding="utf-8") as f_f:
+                f_f.write(f_body)
+        with patch.object(output.Console, "warning") as f_warning:
+            output.LsmioAggOutput(f_cirrus_dir).generateReports()
+        f_warning.assert_not_called()
+        for f_block in ("1M", "64K", "8M"):
+            self.assertTrue(
+                os.path.isfile(
+                    os.path.join(f_cirrus_dir, "4", f"agg-1-{f_block}-report.csv")
+                )
+            )
+
+        # 2. Mixed ('1' + '4') archive: detects ('1', '4', '16')
+        f_mixed_dir = os.path.join(self.m_root, "mixed")
+        for f_stripe in ("1", "4"):
+            for f_block in ("1M", "64K", "8M"):
+                f_path = os.path.join(
+                    f_mixed_dir,
+                    "4",
+                    LAYOUT_DATE,
+                    f"out-native-{f_stripe}-{f_block}-{LAYOUT_DATE}-node000-0.txt",
+                )
+                os.makedirs(os.path.dirname(f_path), exist_ok=True)
+                with open(f_path, "w", encoding="utf-8") as f_f:
+                    f_f.write(f_body)
+        # Include a non-rank file and a non-existent node dir (via scale='small')
+        with open(
+            os.path.join(f_mixed_dir, "4", LAYOUT_DATE, "out-unrelated.txt"),
+            "w",
+            encoding="utf-8",
+        ) as f_f:
+            f_f.write("ignored\n")
+        f_mixed_out = output.LsmioAggOutput(f_mixed_dir, f_scale="small")
+        self.assertEqual(f_mixed_out._reportStripeCounts(["4", "999"]), ("1", "4", "16"))
+        with patch.object(output.Console, "warning") as f_warning:
+            output.LsmioAggOutput(f_mixed_dir).generateReports()
+        self.assertEqual(
+            [f_c.args[0] for f_c in f_warning.call_args_list if "16-" in f_c.args[0]],
+            [
+                f"No rank logs for 16-{f_b} in '{os.path.join(f_mixed_dir, '4')}'; "
+                f"skipping agg-16-{f_b}-report.csv"
+                for f_b in ("64K", "1M", "8M")
+            ],
+        )
+
+        # 3. Partial Lustre ('4' only) archive: still warns on missing 16-*
+        f_lustre_dir = os.path.join(self.m_root, "partial-lustre")
+        for f_block in ("1M", "64K", "8M"):
+            f_path = os.path.join(
+                f_lustre_dir,
+                "4",
+                LAYOUT_DATE,
+                f"out-native-4-{f_block}-{LAYOUT_DATE}-node000-0.txt",
+            )
+            os.makedirs(os.path.dirname(f_path), exist_ok=True)
+            with open(f_path, "w", encoding="utf-8") as f_f:
+                f_f.write(f_body)
+        with patch.object(output.Console, "warning") as f_warning:
+            output.LsmioAggOutput(f_lustre_dir).generateReports()
+        f_warned = "\n".join(f_c.args[0] for f_c in f_warning.call_args_list)
+        self.assertIn("No rank logs for 16-64K", f_warned)
+        self.assertNotIn("No rank logs for 1-", f_warned)
+
 
 if __name__ == "__main__":
     unittest.main()

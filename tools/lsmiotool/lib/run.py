@@ -1501,18 +1501,40 @@ class RunPlanner:
 
     # Stripe count kept on sites whose benchmark roots are not Lustre (profile lustre:
     # false), where a stripe count has no effect
-    NON_LUSTRE_STRIPE_COUNT = 4
+    NON_LUSTRE_STRIPE_COUNT: int = 1
+    NON_LUSTRE_COMBINATIONS: Tuple[Combination, ...] = (
+        Combination(
+            f_processes=1,
+            f_block_size="1M",
+            f_stripe_count=1,
+            f_block_bytes=1048576,
+            f_key_count=2048,
+            f_segment_count=1024,
+        ),
+        Combination(
+            f_processes=1,
+            f_block_size="64K",
+            f_stripe_count=1,
+            f_block_bytes=65536,
+            f_key_count=32768,
+            f_segment_count=16384,
+        ),
+        Combination(
+            f_processes=1,
+            f_block_size="8M",
+            f_stripe_count=1,
+            f_block_bytes=8388608,
+            f_key_count=256,
+            f_segment_count=128,
+        ),
+    )
 
     @classmethod
     def combinationsFor(cls, f_profile: Any) -> Tuple[Combination, ...]:
-        """ORDERED_COMBINATIONS, or only its NON_LUSTRE_STRIPE_COUNT ones off Lustre."""
+        """ORDERED_COMBINATIONS on Lustre, or NON_LUSTRE_COMBINATIONS off Lustre."""
         if getattr(f_profile, "lustre", True):
             return cls.ORDERED_COMBINATIONS
-        return tuple(
-            f_c
-            for f_c in cls.ORDERED_COMBINATIONS
-            if f_c.stripe_count == cls.NON_LUSTRE_STRIPE_COUNT
-        )
+        return cls.NON_LUSTRE_COMBINATIONS
 
     @classmethod
     def combinationHours(cls, f_hours: int, f_profile: Any) -> int:
@@ -4952,13 +4974,23 @@ class RunOrchestrator:
             f_ior = isIorArmId(f_arm_id)
             f_epocpp = isEpocppArmId(f_arm_id)
             f_kind = "epocpp" if f_epocpp else "ior" if f_ior else "lsm"
+            f_plan = f_ctxs[0]["plan"]
+            f_combos = getattr(f_plan, "combinations", None) or ()
+            f_stripes = (
+                None
+                if getattr(f_plan.profile, "lustre", True)
+                else (
+                    tuple(dict.fromkeys(str(f_c.stripe_count) for f_c in f_combos))
+                    or (str(RunPlanner.NON_LUSTRE_STRIPE_COUNT),)
+                )
+            )
             try:
                 if not (
                     generateEpocppReports(f_dir)
                     if f_epocpp
                     else generateIorReports(f_dir)
                     if f_ior
-                    else generateReports(f_dir)
+                    else generateReports(f_dir, f_stripe_counts=f_stripes)
                 ):
                     self._reportProgress(
                         f_reporter,

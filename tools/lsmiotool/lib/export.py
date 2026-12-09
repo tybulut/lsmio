@@ -46,7 +46,7 @@ import os
 import re
 import shutil
 from datetime import datetime, timezone
-from typing import Any, List, Optional, Set
+from typing import Any, List, Optional, Sequence, Set
 
 
 class ExportError(Exception):
@@ -321,13 +321,20 @@ def generateIorReports(f_archive_dir: str) -> bool:
     return generateBmtoolIorReport(str(f_archive_dir)) is not None
 
 
-def generateReports(f_archive_dir: str) -> bool:
+def generateReports(
+    f_archive_dir: str, f_stripe_counts: Optional[Sequence[str]] = None
+) -> bool:
     """(Re)generate agg-*-report.csv and lsm-report.csv in an archive dir, like bmtool's
     lsmio-parse.sh. Returns True when lsm-report.csv was written."""
     from lsmiotool.lib.output import regenerateLsmioReports
 
     # Every node dir present: a backends archive accumulates several node counts
-    return regenerateLsmioReports(str(f_archive_dir), f_scale=None) is not None
+    return (
+        regenerateLsmioReports(
+            str(f_archive_dir), f_scale=None, f_stripe_counts=f_stripe_counts
+        )
+        is not None
+    )
 
 
 def _recordDate(f_rec: Optional[Any]) -> str:

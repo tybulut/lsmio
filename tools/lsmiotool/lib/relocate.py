@@ -31,8 +31,9 @@
 """ARCHER2 and Cirrus relocation of the lsmiotool worker tree off /home.
 
 ARCHER2 and Cirrus compute nodes cannot read /home. When the worker that the job script
-will exec lives under /home (or any BM_HOME_PREFIXES entry), the files it needs are mirrored
-with `rsync -a --delete --exclude=*.log --exclude=*.err` below `<SITE>_WORK_ROOT/tools`, and
+will exec lives under /home (or any BM_HOME_PREFIXES entry), matched literally or through the
+prefix's resolved real path, so a `/home` symlink (Cirrus) is covered, the files it needs are
+mirrored with `rsync -a --delete --exclude=*.log --exclude=*.err` below `<SITE>_WORK_ROOT/tools`, and
 the relocated worker path is returned for the job script instead.
 
 Layouts (lib/resources.py ResourceLocator):
@@ -108,8 +109,18 @@ def homePrefixes(f_environ: Mapping[str, str]) -> Tuple[str, ...]:
 
 
 def isUnderHomePrefix(f_path: str, f_environ: Mapping[str, str]) -> bool:
-    """True when f_path starts with any home prefix (bmtool `case "$path" in "$prefix"*`)."""
-    return any(f_path.startswith(f_pref) for f_pref in homePrefixes(f_environ))
+    """True when f_path starts with any home prefix or with a prefix's resolved real path
+    (bmtool `case "$path" in "$prefix"*`; the real path covers a /home that is a symlink,
+    as on Cirrus: /home -> /mnt/cephfs/ceph01/site-home/home)."""
+    for f_pref in homePrefixes(f_environ):
+        if f_path.startswith(f_pref):
+            return True
+        f_real = os.path.realpath(f_pref)
+        if f_pref.endswith("/") and not f_real.endswith("/"):
+            f_real += "/"
+        if f_real != f_pref and f_path.startswith(f_real):
+            return True
+    return False
 
 
 def buildRsyncArgv(f_source_dir: str, f_dest_dir: str) -> List[str]:

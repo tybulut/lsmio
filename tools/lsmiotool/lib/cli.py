@@ -293,7 +293,7 @@ Options (anywhere after the benchmark word):
   --metrics <list>    Comma-separated, in panel order (default: write,read;
                       epocpp: runtime,write,read; cost only when listed).
   --nodes <list>      Only these node counts, e.g. 16 or 8,16.
-  --stripes <list>    Only these stripe counts: 4, 16 or 4,16.
+  --stripes <list>    Only these stripe counts: 1, 4, 16, e.g. 4,16.
   --block <list>      Only these block sizes: 64K, 1M, 8M, e.g. 64K,8M.
   --output-dir <dir>  Where the PNGs go (default: the current directory).
 
@@ -1847,9 +1847,12 @@ class CompareCliParser:
         "variants": ("write", "read"),
         "epocpp": ("runtime", "write", "read"),
     }
-    VALID_STRIPES: Tuple[int, ...] = (4, 16)
+    VALID_STRIPES: Tuple[int, ...] = (1, 4, 16)
     VALID_BLOCKSIZES: Tuple[str, ...] = ("64K", "1M", "8M")
     COMBINATIONS: Tuple[Tuple[int, str], ...] = (
+        (1, "64K"),
+        (1, "1M"),
+        (1, "8M"),
         (4, "64K"),
         (4, "1M"),
         (4, "8M"),
@@ -1974,7 +1977,7 @@ class CompareCliParser:
                     raise CompareCliParseError(
                         f"{f_tok!r} is not a folder: use --metrics (a folder of that name is written ./{f_tok})"
                     )
-                if f_bare in ("4", "16"):
+                if f_bare in tuple(str(f_s) for f_s in cls.VALID_STRIPES):
                     raise CompareCliParseError(
                         f"{f_tok!r} is not a folder: use --stripes (a folder of that name is written ./{f_tok})"
                     )
@@ -2062,7 +2065,7 @@ class CompareCliParser:
             for f_i in f_items:
                 if not _INT_RE.match(f_i) or int(f_i) not in cls.VALID_STRIPES:
                     raise CompareCliParseError(
-                        f"--stripes: invalid stripe count {f_i!r}: must be 4 or 16"
+                        f"--stripes: invalid stripe count {f_i!r}: must be 1, 4 or 16"
                     )
                 f_s = int(f_i)
                 if f_s in f_seen_s:

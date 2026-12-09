@@ -1424,7 +1424,7 @@ class CompareDatasetBuilderTest(unittest.TestCase):
             f"{f_op} {f_s}/{f_b} N=16"
             for f_op in ("write", "read")
             for f_s, f_b in COMBINATIONS
-        ).rsplit(", ", 2)[0]
+        ).rsplit(", ", 8)[0]
 
         # name, run rows, base rows, base child, expected % change points,
         # expected warning tails (after "<run> vs <base>: "), in order.
@@ -1469,8 +1469,8 @@ class CompareDatasetBuilderTest(unittest.TestCase):
                 "outputs-native-vsort:base",
                 {(0, "write", 1, 4, "1M"): 20.0},
                 [
-                    "12 point(s) on one side only left out of the % change "
-                    f"(run only: {f_cap_shown}, ... (+2 more); base only: none)"
+                    "18 point(s) on one side only left out of the % change "
+                    f"(run only: {f_cap_shown}, ... (+8 more); base only: none)"
                 ],
             ),
             (
@@ -1840,8 +1840,11 @@ class CompareDatasetBuilderTest(unittest.TestCase):
         req = self._request("lsmio", [f_dir], f_metrics=("write",))
         ds = CompareDatasetBuilder(req).build()
         fig = ds.pngs[0].figure
-        self.assertEqual(len(fig.grid), 6)
+        self.assertEqual(len(fig.grid), 9)
         expected_titles = [
+            "Write, 64K blocks",
+            "Write, 1M blocks",
+            "Write, 8M blocks",
             "Write, 4 stripes / 64K blocks",
             "Write, 4 stripes / 1M blocks",
             "Write, 4 stripes / 8M blocks",
@@ -3675,3 +3678,234 @@ class CompareDatasetBuilderTest(unittest.TestCase):
                 for f_c in f_warn.call_args_list
             )
         )
+
+    def testStripeOnePureMixedSelectionAndOnDemandReports(self) -> None:
+        # 1. Pure stripe=1 lsmio (--by nodes & --by combinations)
+        f_s1_dir = os.path.join(self.m_base_path, "cirrus_lsmio", "small")
+        f_s1_arm = os.path.join(f_s1_dir, "outputs-native")
+        self._lsmReport(
+            f_s1_arm,
+            [
+                (
+                    2,
+                    1,
+                    "64K",
+                    "write",
+                    50.0,
+                    45.0,
+                    48.0,
+                    2.0,
+                    50.0,
+                    45.0,
+                    48.0,
+                    2.0,
+                    0.5,
+                ),
+                (
+                    2,
+                    1,
+                    "1M",
+                    "write",
+                    150.0,
+                    140.0,
+                    145.0,
+                    2.0,
+                    150.0,
+                    140.0,
+                    145.0,
+                    2.0,
+                    0.5,
+                ),
+                (
+                    2,
+                    1,
+                    "8M",
+                    "write",
+                    250.0,
+                    240.0,
+                    245.0,
+                    2.0,
+                    250.0,
+                    240.0,
+                    245.0,
+                    2.0,
+                    0.5,
+                ),
+            ],
+        )
+
+        f_ds_nodes = CompareDatasetBuilder(
+            self._request("lsmio", [f_s1_dir], f_metrics=("write",))
+        ).build()
+        f_fig_nodes = f_ds_nodes.pngs[0].figure
+        self.assertEqual(
+            [f_r[0].title for f_r in f_fig_nodes.grid],
+            ["Write, 64K blocks", "Write, 1M blocks", "Write, 8M blocks"],
+        )
+
+        f_ds_combs = CompareDatasetBuilder(
+            self._request(
+                "lsmio", [f_s1_dir], f_by="combinations", f_metrics=("write",)
+            )
+        ).build()
+        f_fig_combs = f_ds_combs.pngs[0].figure
+        self.assertEqual(f_fig_combs.x_label, "Block size")
+        self.assertEqual(
+            f_fig_combs.x_categories,
+            ("64K blocks", "1M blocks", "8M blocks"),
+        )
+
+        # 2. Pure stripe=1 epocpp (--by combinations)
+        f_ep_dir = os.path.join(self.m_base_path, "cirrus_epocpp", "small")
+        self._epocppArm(
+            os.path.join(f_ep_dir, "outputs-epocpp-native-bw"),
+            [
+                {
+                    "N": "2",
+                    "Stripes": "1",
+                    "BlockSize": "1M",
+                    "Metric": "write",
+                    "Best": "200.0",
+                    "Effective": "180.0",
+                }
+            ],
+        )
+        f_ds_ep = CompareDatasetBuilder(
+            self._request(
+                "epocpp", [f_ep_dir], f_by="combinations", f_metrics=("write",)
+            )
+        ).build()
+        self.assertEqual(f_ds_ep.pngs[0].figure.x_label, "Block size")
+        self.assertEqual(f_ds_ep.pngs[0].figure.x_categories, ("1M blocks",))
+
+        # 3. Pure stripe=1 variants (--by nodes & --by combinations)
+        f_var_dir = os.path.join(self.m_base_path, "cirrus_variants", "small")
+        self._lsmReport(
+            os.path.join(f_var_dir, "outputs-native-v1:run"),
+            [
+                (
+                    8,
+                    1,
+                    "1M",
+                    "write",
+                    120.0,
+                    110.0,
+                    115.0,
+                    2.0,
+                    120.0,
+                    110.0,
+                    115.0,
+                    2.0,
+                    0.5,
+                )
+            ],
+        )
+        self._lsmReport(
+            os.path.join(f_var_dir, "outputs-native-v1:base"),
+            [
+                (
+                    8,
+                    1,
+                    "1M",
+                    "write",
+                    100.0,
+                    90.0,
+                    95.0,
+                    2.0,
+                    100.0,
+                    90.0,
+                    95.0,
+                    2.0,
+                    0.5,
+                )
+            ],
+        )
+        f_ds_vn = CompareDatasetBuilder(
+            self._request("variants", [f_var_dir], f_metrics=("write",))
+        ).build()
+        self.assertEqual(
+            f_ds_vn.pngs[0].figure.grid[0][0].title, "Write, 1M blocks, 8 nodes"
+        )
+        f_ds_vc = CompareDatasetBuilder(
+            self._request(
+                "variants", [f_var_dir], f_by="combinations", f_metrics=("write",)
+            )
+        ).build()
+        self.assertEqual(f_ds_vc.pngs[0].figure.grid[0][0].title, "Write, 1M blocks")
+
+        # 4. Mixed stripe=1 + stripe=4 dataset
+        f_s4_dir = os.path.join(self.m_base_path, "archer_lsmio", "small")
+        self._lsmReport(
+            os.path.join(f_s4_dir, "outputs-native"),
+            [
+                (
+                    2,
+                    4,
+                    "1M",
+                    "write",
+                    300.0,
+                    280.0,
+                    290.0,
+                    2.0,
+                    300.0,
+                    280.0,
+                    290.0,
+                    2.0,
+                    0.5,
+                )
+            ],
+        )
+        f_ds_mix = CompareDatasetBuilder(
+            self._request(
+                "lsmio", [f_s1_dir, f_s4_dir], f_by="combinations", f_metrics=("write",)
+            )
+        ).build()
+        f_fig_mix = f_ds_mix.pngs[0].figure
+        self.assertEqual(f_fig_mix.x_label, "Stripes / block size")
+        self.assertEqual(
+            f_fig_mix.x_categories,
+            ("64K blocks", "1M blocks", "8M blocks", "4 stripes\n1M blocks"),
+        )
+
+        # 5. Selection errors for --stripes 4 on stripe=1-only and --stripes 1 on stripe=4-only
+        with self.assertRaises(CompareSelectionError) as ctx_s4:
+            CompareDatasetBuilder(
+                self._request("lsmio", [f_s1_dir], f_stripes=(4,))
+            ).build()
+        self.assertIn("the folders hold 1", str(ctx_s4.exception))
+
+        with self.assertRaises(CompareSelectionError) as ctx_s1:
+            CompareDatasetBuilder(
+                self._request("lsmio", [f_s4_dir], f_stripes=(1,))
+            ).build()
+        self.assertIn("the folders hold 4", str(ctx_s1.exception))
+
+        # 6. On-demand ensureLsmioReports on a stripe=1 archive without pre-existing lsm-report.csv
+        f_ondemand_dir = os.path.join(self.m_base_path, "cirrus_ondemand", "small")
+        f_od_arm = os.path.join(f_ondemand_dir, "outputs-native")
+        f_od_node = os.path.join(f_od_arm, "2", "1")
+        os.makedirs(f_od_node, exist_ok=True)
+        for f_bs in ("1M",):
+            with open(
+                os.path.join(f_od_node, f"out-native-1-{f_bs}-000.txt"),
+                "w",
+                encoding="utf-8",
+            ) as f_f:
+                f_f.write(
+                    "access,max(MiB)/s,min(MiB)/s,mean(MiB)/s,total(MiB),total(Ops),iter\n"
+                )
+                f_f.write("write,100.0,90.0,95.0,1024,1024,10\n")
+                f_f.write("read,200.0,180.0,190.0,1024,1024,10\n")
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            f_ds_od = CompareDatasetBuilder(
+                self._request("lsmio", [f_ondemand_dir], f_metrics=("write",))
+            ).build()
+        self.assertEqual(len(f_ds_od.pngs[0].figure.grid), 1)
+        f_panel = f_ds_od.pngs[0].figure.grid[0][0]
+        self.assertEqual(f_panel.title, "Write, 1M blocks")
+        self.assertFalse(f_panel.no_data)
+        self.assertEqual(f_panel.values, ((0, (100.0,)),))
+        f_warn_msgs = [str(f_c.args[0]) for f_c in f_warn.call_args_list if f_c.args]
+        for f_msg in f_warn_msgs:
+            self.assertNotIn("4-", f_msg)
+            self.assertNotIn("16-", f_msg)

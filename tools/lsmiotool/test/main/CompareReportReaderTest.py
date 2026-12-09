@@ -638,6 +638,74 @@ class CompareReportReaderTest(unittest.TestCase):
         self.assertEqual(len(f_loaded_var.arms), 1)
         self.assertEqual({f_k[1] for f_k in f_loaded_var.points}, {"write", "read"})
 
+    def testStripeOneRowsPreservedAndSortedBeforeFourAndSixteen(self) -> None:
+        f_lsm_path = os.path.join(self.m_tmp_dir, "lsm-report.csv")
+        with open(f_lsm_path, "w", encoding="utf-8") as f_f:
+            f_f.write("N,Stripes,BlockSize,Operation,Max(MiB)\n")
+            f_f.write("2,16,1M,write,300.0\n")
+            f_f.write("2,1,1M,write,100.0\n")
+            f_f.write("2,4,1M,write,200.0\n")
+        f_lsm_pts = CompareReportReader.readLsmReport(f_lsm_path)
+        self.assertEqual(f_lsm_pts.unreadable_rows, 0)
+        self.assertEqual(
+            f_lsm_pts.values,
+            {
+                ("", "write", 2, 1, "1M"): 100.0,
+                ("", "write", 2, 4, "1M"): 200.0,
+                ("", "write", 2, 16, "1M"): 300.0,
+            },
+        )
+        self.assertEqual(
+            sorted({f_k[3] for f_k in f_lsm_pts.values}),
+            [1, 4, 16],
+        )
+
+        f_epocpp_path = os.path.join(self.m_tmp_dir, epocppreport.ARM_REPORT_FILE)
+        with open(f_epocpp_path, "w", encoding="utf-8", newline="") as f_f:
+            f_w = csv.writer(f_f)
+            f_w.writerow(list(epocppreport.REPORT_HEADER))
+            f_w.writerow(["2", "1", "1M", "runtime", "12.5"] + [""] * 10)
+            f_w.writerow(
+                [
+                    "2",
+                    "1",
+                    "1M",
+                    "write",
+                    "150.0",
+                    "145.0",
+                    "140.0",
+                    "2.0",
+                    "100",
+                    "100",
+                    "ok",
+                    "120.0",
+                    "1.25",
+                    "115.0",
+                    "110.0",
+                ]
+            )
+        f_ep_pts = CompareReportReader.readEpocppArmReport(f_epocpp_path)
+        self.assertEqual(f_ep_pts.bw_metric, "Effective")
+        self.assertEqual(
+            f_ep_pts.values,
+            {
+                ("", "runtime", 2, 1, "1M"): 12.5,
+                ("", "write", 2, 1, "1M"): 120.0,
+            },
+        )
+
+        f_cost_path = os.path.join(self.m_tmp_dir, epocppreport.COST_REPORT_FILE)
+        with open(f_cost_path, "w", encoding="utf-8", newline="") as f_f:
+            f_w = csv.writer(f_f)
+            f_w.writerow(list(epocppreport.COST_HEADER))
+            f_w.writerow(["2", "1", "1M", "epocpp-native", "10.0", "12.5", "2.5"])
+        f_cost_pts = CompareReportReader.readEpocppCostReport(f_cost_path)
+        self.assertEqual(f_cost_pts.unreadable_rows, 0)
+        self.assertEqual(
+            f_cost_pts.values,
+            {("epocpp-native", "cost", 2, 1, "1M"): 2.5},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

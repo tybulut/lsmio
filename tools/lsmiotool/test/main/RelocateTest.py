@@ -35,6 +35,7 @@ import shutil
 import stat
 import tempfile
 import unittest
+from types import SimpleNamespace
 from typing import Any, List
 
 from lsmiotool.lib.relocate import (
@@ -220,6 +221,78 @@ class RelocateTest(unittest.TestCase):
         self.assertIn("set CIRRUS_WORK_ROOT", str(f_ctx.exception))
         self.assertIn("/epccfs/e281/e281", str(f_ctx.exception))
 
+    def _makeSymlinkedHome(self) -> str:
+        """Cirrus layout: <tmp>/symhome -> <tmp>/site-home/home; return the resolved home."""
+        f_real_home = os.path.join(self.m_temp, "site-home", "home")
+        os.makedirs(f_real_home)
+        os.symlink(f_real_home, os.path.join(self.m_temp, "symhome"))
+        return f_real_home
+
+    def testHomePrefixMatchesThroughItsRealPath(self) -> None:
+        """A symlinked home prefix matches literally and through its resolved real path."""
+        f_real_home = self._makeSymlinkedHome()
+        f_sym = os.path.join(self.m_temp, "symhome")
+        f_env = {"BM_HOME_PREFIXES": f_sym}
+        self.assertTrue(isUnderHomePrefix(os.path.join(f_real_home, "u", "x"), f_env))
+        self.assertTrue(isUnderHomePrefix(os.path.join(f_sym, "u", "x"), f_env))
+        self.assertFalse(
+            isUnderHomePrefix(
+                os.path.join(self.m_temp, "site-home", "other", "x"), f_env
+            )
+        )
+
+        # A missing prefix resolves to itself and matches as before
+        f_nope = os.path.join(self.m_temp, "nope")
+        f_nope_env = {"BM_HOME_PREFIXES": f_nope}
+        self.assertTrue(isUnderHomePrefix(os.path.join(f_nope, "x"), f_nope_env))
+        self.assertFalse(isUnderHomePrefix("/work/x", f_nope_env))
+
+        # A trailing slash is preserved on the resolved real path so siblings do not match
+        f_slash_env = {"BM_HOME_PREFIXES": f_sym + "/"}
+        self.assertTrue(isUnderHomePrefix(os.path.join(f_sym, "u", "x"), f_slash_env))
+        self.assertTrue(
+            isUnderHomePrefix(os.path.join(f_real_home, "u", "x"), f_slash_env)
+        )
+        self.assertFalse(isUnderHomePrefix(f_sym + "_work/x", f_slash_env))
+        self.assertFalse(isUnderHomePrefix(f_real_home + "_work/x", f_slash_env))
+        f_real_slash_env = {"BM_HOME_PREFIXES": f_real_home + "/"}
+        self.assertFalse(isUnderHomePrefix(f_real_home + "_work/x", f_real_slash_env))
+
+    def testCirrusSymlinkedHomeRelocates(self) -> None:
+        """A worker under the resolved path of a symlinked home prefix relocates (Cirrus /home)."""
+        f_real_home = self._makeSymlinkedHome()
+        f_pkg = os.path.join(f_real_home, "alice", "src", "lsmio", "tools", "lsmiotool")
+        f_worker = os.path.join(f_pkg, "lsmiotool-worker")
+        _writeExecutable(f_worker, "#!/usr/bin/env python3\n")
+        _writeFile(os.path.join(f_pkg, "__init__.py"))
+        _writeFile(os.path.join(f_pkg, "lib", "__init__.py"))
+        _writeFile(os.path.join(f_pkg, "VERSION"), "0.3.0\n")
+        _writeFile(os.path.join(f_pkg, "share", "lmp-reaxff", "in.reaxc"))
+
+        f_cirrus_work = os.path.join(self.m_temp, "epccfs", "alice")
+        os.makedirs(f_cirrus_work)
+        f_env = {
+            "USER": "alice",
+            "CIRRUS_WORK_ROOT": f_cirrus_work,
+            "BM_HOME_PREFIXES": os.path.join(self.m_temp, "symhome"),
+        }
+        f_cirrus = EnvironmentResolver.resolveProfile(
+            "CIRRUS", f_user="alice", f_home=os.path.join(f_real_home, "alice")
+        )
+        f_runner = _RecordingRunner()
+        f_new = relocateForSite(f_cirrus, f_worker, f_env, f_runner)
+
+        f_dest = os.path.join(f_cirrus_work, "tools", "lsmiotool")
+        self.assertEqual(f_new, os.path.join(f_dest, "lsmiotool-worker"))
+        self.assertEqual(f_runner.m_calls, [buildRsyncArgv(f_pkg, f_dest)])
+        self.assertTrue(os.access(f_new, os.X_OK))
+
+        # A work root under the resolved home is refused through the symlinked prefix
+        f_bad_env = dict(f_env, CIRRUS_WORK_ROOT=os.path.join(f_real_home, "w"))
+        with self.assertRaises(RelocationError) as f_ctx:
+            relocateForSite(f_cirrus, f_worker, f_bad_env, _RecordingRunner())
+        self.assertIn("set CIRRUS_WORK_ROOT", str(f_ctx.exception))
+
     @unittest.skipIf(shutil.which("rsync") is None, "rsync not available")
     def testSourceLayoutWithRealRsyncDeletesStaleAndExcludesLogs(self) -> None:
         """Default runner: rsync --delete removes stale files and skips *.log/*.err like bmtool."""
@@ -306,6 +379,131 @@ class RelocateTest(unittest.TestCase):
         self.assertEqual(f_runner.m_calls, [])
         with self.assertRaises(RelocationError):
             relocateForSite(self.m_archer2, "relative/worker", self.m_env, f_runner)
+
+    def testPathTokenAndSiteNameValidation(self) -> None:
+        """Empty or control-character paths are refused; enum-like and unnamed profiles resolve."""
+        with self.assertRaises(RelocationError) as f_ctx:
+            buildRsyncArgv("  ", "/work")
+        self.assertIn("must be a non-empty string", str(f_ctx.exception))
+        with self.assertRaises(RelocationError) as f_ctx:
+            buildRsyncArgv("/home/u\nx", "/work")
+        self.assertIn("contains control characters", str(f_ctx.exception))
+
+        # A profile whose name is an enum-like object with a `value` is matched by that value
+        f_runner = _RecordingRunner()
+        f_enum_profile = SimpleNamespace(name=SimpleNamespace(value=" archer2 "))
+        self.assertEqual(
+            relocateForSite(f_enum_profile, self.m_src_worker, self.m_env, f_runner),
+            os.path.join(self.m_work, "tools", "lsmiotool", "lsmiotool-worker"),
+        )
+        self.assertEqual(len(f_runner.m_calls), 1)
+        # A profile without a usable name is no relocation site
+        self.assertEqual(
+            relocateForSite(
+                SimpleNamespace(name=None), self.m_src_worker, self.m_env, f_runner
+            ),
+            self.m_src_worker,
+        )
+        self.assertEqual(len(f_runner.m_calls), 1)
+
+    def testPlanRelocationLayoutErrors(self) -> None:
+        """Unreadable, misplaced, misnamed or rootless worker layouts raise RelocationError."""
+        f_tools = os.path.join(self.m_work, "tools")
+        f_cases = []
+
+        # Worker file that cannot be read
+        f_cases.append(
+            (
+                os.path.join(self.m_pkg, "missing-worker"),
+                "Cannot read worker executable",
+            )
+        )
+        # Source worker below its package root (tools/lsmiotool/lib/)
+        f_nested = os.path.join(self.m_pkg, "lib", "lsmiotool-worker")
+        _writeExecutable(f_nested, "#!/usr/bin/env python3\n")
+        f_cases.append((f_nested, "is not at its package root"))
+        # Source package directory not named lsmiotool
+        f_misnamed = os.path.join(self.m_home, "pkg", "lsmiotool-worker")
+        _writeExecutable(f_misnamed, "#!/usr/bin/env python3\n")
+        f_cases.append((f_misnamed, "must be named 'lsmiotool'"))
+        # Installed worker with an empty configured constant
+        f_empty = os.path.join(
+            self.m_home, "usr1", "libexec", "lsmio", "lsmiotool-worker"
+        )
+        _writeExecutable(f_empty, 'REL_LIBEXEC_TO_PYTHON = ""\n')
+        f_cases.append((f_empty, "Cannot derive the worker layout"))
+        # Installed worker whose python package shares no root but "/" with libexec
+        f_rootless = os.path.join(
+            self.m_home, "usr2", "libexec", "lsmio", "lsmiotool-worker"
+        )
+        f_depth = len([f_p for f_p in os.path.dirname(f_rootless).split(os.sep) if f_p])
+        _writeExecutable(
+            f_rootless,
+            f'REL_LIBEXEC_TO_PYTHON = "{"../" * f_depth}lsmiotool-reloc-elsewhere"\n',
+        )
+        f_cases.append((f_rootless, "has no common install root"))
+
+        for f_worker, f_message in f_cases:
+            with self.subTest(f_worker=f_worker):
+                with self.assertRaises(RelocationError) as f_ctx:
+                    planRelocation(f_worker, f_tools)
+                self.assertIn(f_message, str(f_ctx.exception))
+
+    def testInstalledAssetsInsidePackageAreNotMirroredTwice(self) -> None:
+        """An asset directory below the mirrored python package adds no rsync pair of its own."""
+        f_prefix = os.path.join(self.m_home, "usr")
+        f_worker = os.path.join(f_prefix, "libexec", "lsmio", "lsmiotool-worker")
+        _writeExecutable(
+            f_worker,
+            'REL_LIBEXEC_TO_PYTHON = "../../share/lsmio/python"\n'
+            'REL_LIBEXEC_TO_ASSETS = "../../share/lsmio/python/assets"\n',
+        )
+        f_python = os.path.join(f_prefix, "share", "lsmio", "python")
+        _writeFile(os.path.join(f_python, "assets", "in.reaxc"))
+
+        f_dest = os.path.join(self.m_work, "tools", "lsmiotool")
+        f_pairs, f_new = planRelocation(f_worker, os.path.join(self.m_work, "tools"))
+        self.assertEqual(
+            f_pairs,
+            [
+                (
+                    os.path.join(f_prefix, "libexec", "lsmio"),
+                    os.path.join(f_dest, "libexec", "lsmio"),
+                ),
+                (f_python, os.path.join(f_dest, "share", "lsmio", "python")),
+            ],
+        )
+        self.assertEqual(
+            f_new, os.path.join(f_dest, "libexec", "lsmio", "lsmiotool-worker")
+        )
+
+    def testWorkRootAndSyncFailuresRaiseRelocationError(self) -> None:
+        """An invalid work root, an uncreatable target or a runner OSError fail closed."""
+        f_bad_root_env = dict(self.m_env, ARCHER2_WORK_ROOT="relative/work")
+        with self.assertRaises(RelocationError) as f_ctx:
+            relocateForSite(
+                self.m_archer2, self.m_src_worker, f_bad_root_env, _RecordingRunner()
+            )
+        self.assertIn("must be an absolute path", str(f_ctx.exception))
+
+        f_file_root = os.path.join(self.m_temp, "work-file")
+        _writeFile(f_file_root)
+        f_file_env = dict(self.m_env, ARCHER2_WORK_ROOT=f_file_root)
+        f_runner = _RecordingRunner()
+        with self.assertRaises(RelocationError) as f_ctx:
+            relocateForSite(self.m_archer2, self.m_src_worker, f_file_env, f_runner)
+        self.assertIn("Cannot create relocation directory", str(f_ctx.exception))
+        self.assertEqual(f_runner.m_calls, [])
+
+        def _failingRunner(f_argv: List[str]) -> Any:
+            raise OSError("rsync: not found")
+
+        with self.assertRaises(RelocationError) as f_ctx:
+            relocateForSite(
+                self.m_archer2, self.m_src_worker, self.m_env, _failingRunner
+            )
+        self.assertIn("Cannot run 'rsync", str(f_ctx.exception))
+        self.assertIn("rsync: not found", str(f_ctx.exception))
 
 
 if __name__ == "__main__":

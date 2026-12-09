@@ -2210,6 +2210,91 @@ class RunParseTest(unittest.TestCase):
         f_var_row_cols = [c.strip() for c in f_var_lines[1].split("|")[1:-1]]
         self.assertEqual(f_var_row_cols[1], "footer-btree")
 
+    def testBmtoolComboOrderAndGenerateReportsForStripeOne(self) -> None:
+        """_bmtoolComboOrder orders stripe 1 before 4 before 16, and generateReports handles c1_b*."""
+        f_combos = [
+            Combination(16, "8M", 16, 8388608, 256, 128),
+            Combination(4, "64K", 4, 65536, 32768, 16384),
+            Combination(1, "8M", 1, 8388608, 256, 128),
+            Combination(1, "64K", 1, 65536, 32768, 16384),
+            Combination(1, "1M", 1, 1048576, 2048, 1024),
+        ]
+        f_sorted = sorted(f_combos, key=runparse._bmtoolComboOrder)
+        self.assertEqual(
+            [(f_c.stripe_count, f_c.block_size) for f_c in f_sorted],
+            [(1, "64K"), (1, "1M"), (1, "8M"), (4, "64K"), (16, "8M")],
+        )
+
+        f_cirrus = self.m_registry.getProfile("CIRRUS")
+        f_run_id = "run-c1-report-001"
+        f_plan = RunPlanner.createPlan(
+            f_request=RunRequest("lsmio", "local"),
+            f_profile=f_cirrus,
+            f_run_id_source=lambda: f_run_id,
+        )
+        f_store = ArtifactStore(self.m_temp_dir, f_run_id)
+        f_store.allocateRun(f_plan)
+        f_sp = f_plan.scale_points[0]
+        f_store.preparePoint(f_sp, f_ordinal=0)
+        f_ev = EvidenceStore(f_store.layout, f_plan=f_plan)
+        f_handle = JobHandle("slurm", "5001")
+        f_ev.recordSubmissionRequested(f_sp, "client", f_ordinal=0)
+        f_ev.recordSubmissionDispatched(f_sp, "client", f_ordinal=0)
+        f_ev.recordSubmissionRecorded(
+            f_sp, "client", f_handle=f_handle, f_ordinal=0
+        )
+        f_ev.recordWorkerEvent(
+            f_sp, 1, EvidenceKind.CONTROLLER_STARTED, f_ordinal=0
+        )
+        for f_c in f_plan.combinations:
+            f_ev.recordControllerResult(
+                f_sp, f_c, f_payload={"exit_code": 0, "status": "success"}, f_ordinal=0
+            )
+            f_ev.recordRankResult(
+                f_sp, 0, f_c, f_payload={"exit_code": 0, "status": "success"}, f_ordinal=0
+            )
+        f_ev.recordSchedulerObservation(
+            f_sp,
+            "reconciler",
+            1,
+            f_payload={"state": "succeeded", "handle": f_handle.toDict()},
+            f_ordinal=0,
+        )
+        f_ev.recordWholeRunSucceeded("client", 1, f_payload={"summary": "all passed"})
+
+        f_resolved = RunRootResolver.resolve(f_store.layout.runRoot)
+        f_stage1_header = (
+            "access,max(MiB)/s,min(MiB/s),mean(MiB/s),total(MiB),total(Ops),iteration"
+        )
+        f_extracted = {
+            f_resolved.points[0].pointId: {
+                f_c.name: {
+                    "bmtool_agg": {
+                        "lines": [
+                            f_stage1_header,
+                            "write,1300,1100,1200,2559.96,40960,10",
+                            "read,2500,2300,2400,2559.96,40960,10",
+                        ],
+                        "ranks": 1,
+                    },
+                }
+                for f_c in f_plan.combinations
+            }
+        }
+        f_out_dir = os.path.join(self.m_temp_dir, "out-c1")
+        f_files = generateReports(f_resolved, f_extracted, f_out_dir, f_format="csv")
+        self.assertIn("lsm-report.csv", f_files)
+        for f_block in ("1M", "64K", "8M"):
+            self.assertTrue(
+                os.path.isfile(
+                    os.path.join(f_out_dir, "1", f"agg-1-{f_block}-report.csv")
+                )
+            )
+        with open(f_files["lsm-report.csv"], "r", encoding="utf-8") as f_f:
+            f_rows = [f_line.strip() for f_line in f_f if f_line.strip()]
+        self.assertEqual(len(f_rows), 6)
+        self.assertTrue(all(f_row.startswith("1,1,") for f_row in f_rows))
+
 
 IOR_SUMMARY_HEAD = (
     "Operation   Max(MiB)   Min(MiB)  Mean(MiB)     StdDev   Max(OPs)   Min(OPs)  Mean(OPs)"

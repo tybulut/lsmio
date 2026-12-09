@@ -1045,8 +1045,9 @@ class SlurmAdapterTest(unittest.TestCase):
         )
 
     def testGoldenCirrusScriptAsksForExclusiveNodes(self) -> None:
-        """Cirrus rejects --nodes without --exclusive: the golden script has it right
-        after --nodes, then the Archer2-like standard partition/QoS with no --mem."""
+        """Cirrus rejects --nodes without --exclusive and enforces a 2,586 MB/CPU cap
+        unless --mem=0 is set: the golden script has --exclusive right after --nodes,
+        then standard partition/QoS and --mem=0."""
         f_cirrus = EnvironmentResolver.resolveProfile(
             "CIRRUS", f_user="testuser", f_home="/tmp"
         )
@@ -1064,7 +1065,7 @@ class SlurmAdapterTest(unittest.TestCase):
         )
         f_lines = [f_l.strip() for f_l in f_script.splitlines() if f_l.strip()]
         self.assertEqual(
-            f_lines[:18],
+            f_lines[:19],
             [
                 "#!/bin/bash",
                 f"#SBATCH --job-name={self.m_job_name}",
@@ -1081,12 +1082,13 @@ class SlurmAdapterTest(unittest.TestCase):
                 "#SBATCH --mail-type=END,FAIL",
                 "#SBATCH --partition=standard",
                 "#SBATCH --qos=standard",
+                "#SBATCH --mem=0",
                 f"#SBATCH --output={self.m_output_path}",
                 f"#SBATCH --error={self.m_error_path}",
                 "set -euo pipefail",
             ],
         )
-        self.assertFalse(any("--mem=" in f_l for f_l in f_lines))
+        self.assertEqual(f_lines.count("#SBATCH --mem=0"), 1)
         self.assertEqual(f_lines.count("#SBATCH --exclusive"), 1)
 
     def testGoldenVikingViking2Archer2ScriptsUseEndFail(self) -> None:

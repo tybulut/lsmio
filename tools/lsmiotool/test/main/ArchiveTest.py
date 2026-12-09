@@ -670,6 +670,7 @@ class ArchiveCommandTest(unittest.TestCase):
         f_run_id: str,
         f_variant: Optional[str] = "autotune",
         f_setup: str = "NATIVE",
+        f_site_name: Optional[str] = None,
     ) -> str:
         """A succeeded 'lsmio variants <variant>' run root under <root>/runs."""
         from lsmiotool.test.fixtures.ArchiveLayoutFixtures import rankLog, rankValues
@@ -679,6 +680,8 @@ class ArchiveCommandTest(unittest.TestCase):
         f_helper.setUp()
         try:
             f_helper.m_temp_dir = self.m_root
+            if f_site_name is not None:
+                f_helper.m_viking_profile = f_helper.m_registry.getProfile(f_site_name)
             f_run_root, f_plan, _ = f_helper._setupSucceededRun(
                 f_run_id, "lsmio", "variants", f_setup=f_setup, f_variant=f_variant
             )
@@ -1000,6 +1003,43 @@ class ArchiveCommandTest(unittest.TestCase):
         ):
             with self.assertRaises(ArchiveCliParseError):
                 parseArchiveArguments(f_argv)
+
+    def testOffLustreArchivePassesNonLustreStripeCount(self) -> None:
+        """ArchiveEngine.archiveRunRoot derives f_stripe_counts from manifest combinations when site.lustre is False."""
+        for f_case, f_site_name, f_expected_stripes in (
+            ("cirrus-stripe-1", "CIRRUS", ("1",)),
+            ("legacy-stripe-4", None, ("4",)),
+            ("lustre", None, None),
+        ):
+            with self.subTest(case=f_case):
+                f_run_root = self._lsmiotoolRun(
+                    f"run-20261010T000000Z-{f_case}",
+                    f_variant=None,
+                    f_site_name=f_site_name,
+                )
+                if f_case == "legacy-stripe-4":
+                    f_manifest_path = os.path.join(f_run_root, "manifest.json")
+                    with open(f_manifest_path, "r", encoding="utf-8") as f_f:
+                        f_manifest = json.load(f_f)
+                    f_manifest["site"]["lustre"] = False
+                    f_manifest["combinations"] = [
+                        f_c
+                        for f_c in f_manifest["combinations"]
+                        if f_c["stripe_count"] == 4
+                    ]
+                    with open(f_manifest_path, "w", encoding="utf-8") as f_f:
+                        json.dump(f_manifest, f_f)
+                with patch(
+                    "lsmiotool.lib.export.generateReports", return_value=True
+                ) as f_gen:
+                    f_code, f_err = self._archive(
+                        ["lsmio", "variants", "--source", f_run_root]
+                    )
+                self.assertEqual(f_code, 0, f_err)
+                f_gen.assert_called_once()
+                self.assertEqual(
+                    f_gen.call_args.kwargs.get("f_stripe_counts"), f_expected_stripes
+                )
 
 
 if __name__ == "__main__":

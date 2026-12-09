@@ -466,6 +466,33 @@ class RunPlanTest(unittest.TestCase):
             ["22:00:00", "12:00:00"],
         )
 
+    def testNonLustreCombinationsUseSentinelStripeOne(self) -> None:
+        """Off-Lustre profiles plan c1_b1M, c1_b64K, c1_b8M with processes=1; Lustre
+        profiles keep all 6 ORDERED_COMBINATIONS."""
+        self.assertEqual(RunPlanner.NON_LUSTRE_STRIPE_COUNT, 1)
+        f_cirrus = self.m_registry.getProfile("CIRRUS")
+        f_cirrus_combos = RunPlanner.combinationsFor(f_cirrus)
+        self.assertEqual(
+            tuple((f_c.stripe_count, f_c.block_size, f_c.processes) for f_c in f_cirrus_combos),
+            ((1, "1M", 1), (1, "64K", 1), (1, "8M", 1)),
+        )
+        self.assertEqual(
+            tuple(f_c.name for f_c in f_cirrus_combos),
+            ("c1_b1M", "c1_b64K", "c1_b8M"),
+        )
+        f_archer_combos = RunPlanner.combinationsFor(self.m_archer2_profile)
+        self.assertEqual(
+            tuple((f_c.stripe_count, f_c.block_size) for f_c in f_archer_combos),
+            (
+                (4, "1M"),
+                (4, "64K"),
+                (4, "8M"),
+                (16, "1M"),
+                (16, "64K"),
+                (16, "8M"),
+            ),
+        )
+
     def testSsdRefusedWhereSsdIsHdd(self) -> None:
         """--ssd is refused before any source is called on a site whose ssd root and
         Lustre pool are its hdd ones (Cirrus, DEV), and accepted where either differs:

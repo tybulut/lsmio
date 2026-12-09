@@ -33,7 +33,7 @@ import glob
 import math
 import os
 import re
-from typing import Dict, List, Union, Tuple, Optional, Any
+from typing import Dict, List, Union, Tuple, Optional, Any, Sequence
 from lsmiotool.lib.compat import TypedDict, Final
 
 from lsmiotool.lib.debuggable import DebuggableObject
@@ -401,8 +401,15 @@ class LsmioAggOutput(IorAggOutput):
     """Aggregate LSMIO output data processor."""
 
     m_scale: Optional[str]
+    m_stripe_counts: Tuple[str, ...]
+    m_explicit_stripe_counts: Optional[Tuple[str, ...]]
 
-    def __init__(self, f_output_dir: str, f_scale: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        f_output_dir: str,
+        f_scale: Optional[str] = None,
+        f_stripe_counts: Optional[Sequence[str]] = None,
+    ) -> None:
         """Initialize LSMIO output data processor.
 
         The per-node map behind getMap() is built on first use, so report generation
@@ -412,10 +419,24 @@ class LsmioAggOutput(IorAggOutput):
             f_output_dir: Directory containing LSMIO output files
             f_scale: Optional benchmark scale (e.g. 'variants'; 'baseline' is the
                 deprecated spelling of the same scale)
+            f_stripe_counts: Stripe counts to aggregate (default: auto-detected from
+                rank logs or data.BMTOOL_STRIPE_COUNTS; off-Lustre sites pass ('1',)
+                so missing stripe-4/16 logs do not warn)
         """
         self.m_scale = (
             str(f_scale).strip().lower() if f_scale is not None else None
         ) or None
+        self.m_explicit_stripe_counts = (
+            tuple(str(f_s) for f_s in f_stripe_counts)
+            if f_stripe_counts is not None
+            else None
+        )
+        self.m_stripe_counts = (
+            self.m_explicit_stripe_counts
+            if self.m_explicit_stripe_counts is not None
+            else data.BMTOOL_STRIPE_COUNTS
+        )
+        self._stripe_counts = list(self.m_stripe_counts)
         if self.m_scale in ("variants", "baseline"):
             self._node_counts = ["8"]
         DebuggableObject.__init__(self)
@@ -615,14 +636,16 @@ class LsmioAggOutput(IorAggOutput):
         phase_sets: List[Tuple[str, str, str, List[str]]] = []
 
         # Stage 1: N/agg-<rf>-<bs>-report.csv (generate_aggregates)
-        for n_count in self._reportNodeCounts():
+        node_counts = self._reportNodeCounts()
+        stripe_counts = self._reportStripeCounts(node_counts)
+        for n_count in node_counts:
             node_dir = os.path.join(source_dir, n_count)
             if not os.path.isdir(node_dir):
                 Console.warning(
                     f"Output directory '{node_dir}' not found; skipping node {n_count}"
                 )
                 continue
-            for s_count in data.BMTOOL_STRIPE_COUNTS:
+            for s_count in stripe_counts:
                 for s_size in data.BMTOOL_BLOCK_SIZES:
                     rank_files = [
                         path
@@ -680,6 +703,34 @@ class LsmioAggOutput(IorAggOutput):
             key=int,
         )
 
+    def _reportStripeCounts(self, f_node_counts: Sequence[str]) -> Tuple[str, ...]:
+        """Stripe counts to aggregate for generateReports().
+
+        When f_stripe_counts was explicitly passed, return it verbatim. Otherwise
+        scan rank logs under f_node_counts so off-Lustre ('1') archives aggregate
+        without spurious 4/16 warnings while Lustre and empty/partial runs keep
+        data.BMTOOL_STRIPE_COUNTS.
+        """
+        if self.m_explicit_stripe_counts is not None:
+            return self.m_explicit_stripe_counts
+        f_stripe_re = re.compile(r"^out-.*-(\d+)-(?:64K|1M|8M)-")
+        f_found = set()
+        for n_count in f_node_counts:
+            node_dir = os.path.join(self.m_out_dir, n_count)
+            if not os.path.isdir(node_dir):
+                continue
+            for path in data.bmtoolGlob(node_dir, os.path.join("*", "out-*.txt*")):
+                if not os.path.isfile(path):
+                    continue
+                f_m = f_stripe_re.match(os.path.basename(path))
+                if f_m:
+                    f_found.add(f_m.group(1))
+        if "1" in f_found:
+            if any(f_s in f_found for f_s in data.BMTOOL_STRIPE_COUNTS):
+                return ("1",) + data.BMTOOL_STRIPE_COUNTS
+            return ("1",)
+        return data.BMTOOL_STRIPE_COUNTS
+
 
 def isBmtoolOutputDir(f_dir: str) -> bool:
     """True when f_dir has bmtool's outputs layout: <nodes>/<date>/out-*.txt* rank logs
@@ -696,7 +747,9 @@ def isBmtoolOutputDir(f_dir: str) -> bool:
 
 
 def regenerateLsmioReports(
-    f_output_dir: str, f_scale: Optional[str] = None
+    f_output_dir: str,
+    f_scale: Optional[str] = None,
+    f_stripe_counts: Optional[Sequence[str]] = None,
 ) -> Optional[str]:
     """(Re)generate lsm-report.csv and its agg files in an LSMIO output directory.
 
@@ -709,6 +762,8 @@ def regenerateLsmioReports(
     Args:
         f_output_dir: bmtool-layout outputs directory or lsmiotool run root.
         f_scale: Scale whose node counts are aggregated (None: every node dir present).
+        f_stripe_counts: Stripe counts to aggregate (None: auto-detect '1' vs.
+            data.BMTOOL_STRIPE_COUNTS from rank logs).
 
     Returns:
         Path of the non-empty lsm-report.csv, or None when none could be produced.
@@ -734,9 +789,9 @@ def regenerateLsmioReports(
             f_output_dir,
         )
     else:
-        LsmioAggOutput(f_output_dir, f_scale=f_scale).generateReports(
-            f_out_dir=f_output_dir
-        )
+        LsmioAggOutput(
+            f_output_dir, f_scale=f_scale, f_stripe_counts=f_stripe_counts
+        ).generateReports(f_out_dir=f_output_dir)
     return f_report if data.isUsableReport(f_report) else None
 
 
