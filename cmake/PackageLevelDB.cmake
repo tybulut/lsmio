@@ -63,6 +63,16 @@ if (NOT leveldb_FOUND AND NOT TARGET leveldb)
   if (NOT MSVC)
     target_compile_options(leveldb PRIVATE -frtti)
   endif()
+  # LevelDB adds Clang-only warning flags (-Werror -Wthread-safety) to its usage
+  # requirements; keep them for this build, not in the export for consumers on other compilers.
+  get_target_property(_lsmio_leveldb_compile_opts leveldb INTERFACE_COMPILE_OPTIONS)
+  if (_lsmio_leveldb_compile_opts)
+    set(_lsmio_leveldb_build_opts "")
+    foreach (_lsmio_opt IN LISTS _lsmio_leveldb_compile_opts)
+      list(APPEND _lsmio_leveldb_build_opts "$<BUILD_INTERFACE:${_lsmio_opt}>")
+    endforeach()
+    set_target_properties(leveldb PROPERTIES INTERFACE_COMPILE_OPTIONS "${_lsmio_leveldb_build_opts}")
+  endif()
   add_library(leveldb::leveldb ALIAS leveldb)
 endif()
 
