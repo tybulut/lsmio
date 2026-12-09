@@ -717,7 +717,7 @@ def lsmioBaseLabel(f_entry: str) -> str:
         return f_legend
     f_entry_lower = f_entry.lower()
     # A shifted arm ('run lsmio backends --shift', e.g. outputs-adios-sync-shift or
-    # outputs-rocksdb-pc-shift-1) is labelled as the arm it shifts, then -shift; an
+    # outputs-rocksdb-shift-1) is labelled as the arm it shifts, then -shift; an
     # unrecognised name keeps its full entry
     f_shift_match = re.search(r"-shift(-\d+)?$", f_entry_lower)
     if f_shift_match is not None:

@@ -37,6 +37,7 @@
 #include <CLI/CLI.hpp>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <lsmio/Version.hpp>
@@ -187,7 +188,9 @@ std::vector<std::string> gatherStrings(const std::string &f_local, int f_world_s
 
     std::vector<std::string> result(size);
     for (size_t r = 0; r < size; ++r) {
-        result[r].assign(all.data() + displacements[r], static_cast<size_t>(lengths[r]));
+        if (lengths[r] > 0) {
+            result[r].assign(all.data() + displacements[r], static_cast<size_t>(lengths[r]));
+        }
     }
     return result;
 }
@@ -438,6 +441,8 @@ int BMBase::benchIteration(int iteration, bool opt) {
     if (gConfigBM.globalFlush) globalFlush();
     if (gConfigBM.readShift && gConfigBM.readShiftDelay > 0.0) {
         shiftDelay(gConfigBM.readShiftDelay);
+    } else if (gConfigBM.readShift && !gConfigBM.globalFlush && useMPI) {
+        MPI_Barrier(MPI_COMM_WORLD);
     }
 
     // --- READ PHASE ---
@@ -473,6 +478,9 @@ int BMBase::benchIteration(int iteration, bool opt) {
     // The read afterDelete and full span are local here; benchSuite reduces them once per suite.
     m_phase_capture.populateAfterDelete(lsmio::PhaseSide::Read, m_phases);
     m_suite_phases.push_back(m_phases);
+    if (gConfigBM.readShift && useMPI) {
+        MPI_Barrier(MPI_COMM_WORLD);
+    }
 
     pRandomKeyIndex = nullptr;
     return exitCode;
@@ -773,6 +781,9 @@ int BMBase::beginMain(int argc, char **argv) {
         }
         if (read_shift_delay_option->count() > 0 && !gConfigBM.readShift) {
             throw std::runtime_error("--read-shift-delay requires --read-shift.");
+        }
+        if (read_shift_delay_option->count() > 0 && !std::isfinite(gConfigBM.readShiftDelay)) {
+            throw std::runtime_error("--read-shift-delay must be finite.");
         }
         if (read_shift_delay_option->count() > 0 && gConfigBM.readShiftDelay < 0.0) {
             throw std::runtime_error("--read-shift-delay must be >= 0.");

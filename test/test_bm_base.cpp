@@ -1081,6 +1081,14 @@ TEST(BMBaseCliTest, NegativeReadShiftDelayIsRefused) {
         ::testing::ExitedWithCode(1), "--read-shift-delay must be >= 0");
 }
 
+TEST(BMBaseCliTest, NonFiniteReadShiftDelayIsRefused) {
+    for (const char *bad : {"nan", "inf", "-inf"}) {
+        ASSERT_EXIT(runBeginMain({"test_bm_base", "-o", "x", "-m", "--read-shift",
+                                  "--read-shift-delay", bad}),
+                    ::testing::ExitedWithCode(1), "--read-shift-delay must be finite");
+    }
+}
+
 namespace {
 
 // Exits 0 when beginMain accepted --global-flush without --read-shift and left the delay at 0.
@@ -1098,7 +1106,7 @@ TEST(BMBaseCliTest, GlobalFlushIsIndependentOfReadShift) {
     ASSERT_EXIT(runAcceptedGlobalFlush(), ::testing::ExitedWithCode(0), "");
 }
 
-TEST(BMBaseCliTest, ReadShiftDelayDefaultsToTenSecondsOnlyWithReadShiftAndNoOption) {
+TEST(BMBaseCliTest, ReadShiftDelayDefaultsToSixtySecondsOnlyWithReadShiftAndNoOption) {
     EXPECT_EQ(kDefaultReadShiftDelay, 60.0);
     EXPECT_EQ(effectiveReadShiftDelay(true, false, 0.0), 60.0);  // --read-shift alone
     EXPECT_EQ(effectiveReadShiftDelay(true, true, 0.2), 0.2);    // a fraction

@@ -313,7 +313,7 @@ class VariantCatalogueTest(unittest.TestCase):
             self.assertFalse(VariantCatalogue.isValid(f"native-{key}"))
 
     def testMeasurementVariantsResolve(self) -> None:
-        """Assert the shift and page-cache arms resolve, stay non-canonical and round-trip through infix and archive names."""
+        """Assert measurement arms resolve, stay non-canonical and round-trip through infix and archive names."""
         canonical = VariantCatalogue.canonicalVariants()
         for key, (tokens, flags) in self.EXPECTED_MEASUREMENT_VARIANTS.items():
             rec = VariantCatalogue.resolve(key)
@@ -328,7 +328,7 @@ class VariantCatalogueTest(unittest.TestCase):
             self.assertIn(key, VariantCatalogue.archivedVariantNames())
         self.assertEqual(VariantCatalogue.getInfix("NATIVE", "shift"), "native-shift")
 
-        # Longest-first matching reads page-cache-shift whole, not as shift
+        # Versioned measurement variants resolve with their flags intact
         for key, (tokens, flags) in self.EXPECTED_MEASUREMENT_VARIANTS.items():
             rec = VariantCatalogue.resolve(f"version-main-abc123-{key}")
             self.assertEqual(rec.tokens, f"version-main-abc123-{key}")

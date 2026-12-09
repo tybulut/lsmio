@@ -203,7 +203,7 @@ Options:
                 :run-<n>/:base-<n>; 'ior' and 'lmp' variants runs are not archived.
   --versioned   Execute versioned comparison run against reference baseline.
   --shift       Only for 'run lsmio backends': every arm (the default four, or the listed
-                ones, -sync arms and rocksdb-pc included) runs the shift variant (each rank
+                ones, -sync arms included) runs the shift variant (each rank
                 reads another node's data, after a 60 s delay per iteration that the
                 walltime does not budget) and archives as outputs-<arm>-shift/<nodes>,
                 next to the unshifted arm. A 1-node point reads its own store, so it

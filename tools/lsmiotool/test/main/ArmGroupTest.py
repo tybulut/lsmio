@@ -33,10 +33,12 @@
 import io
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
 from typing import Any, List
+from unittest import mock
 
 from lsmiotool.lib.arms import (
     DEFAULT_LSMIO_BACKENDS,
@@ -45,6 +47,7 @@ from lsmiotool.lib.arms import (
     iorArmToken,
     isIorArmId,
     resolveArmGroup,
+    resolveVersionTag,
     sanitizeBranch,
 )
 from lsmiotool.lib.export import (
@@ -196,9 +199,9 @@ class ArmResolutionTest(unittest.TestCase):
                 self._group(RunRequest("lsmio", "small"), f_setup)
 
     def testShiftBackends(self) -> None:
-        """--shift: every backends arm (the default four, or the listed ones, -sync arms and
-        rocksdb-pc included) runs the shift variant and archives as <arm>-shift; without
-        it the arms keep no variant."""
+        """--shift: every backends arm (the default four, or the listed ones, -sync arms
+        included) runs the shift variant and archives as <arm>-shift; without it the arms
+        keep no variant."""
         f_default = self._group(
             RunRequest("lsmio", "bake", f_mode="backends", f_shift=True)
         )
@@ -274,6 +277,76 @@ class ArmResolutionTest(unittest.TestCase):
     def testSanitizeBranchMatchesBmtool(self) -> None:
         self.assertEqual(sanitizeBranch("tybulut/str-overhead"), "tybulut-str-overhead")
         self.assertEqual(sanitizeBranch("a.b c_d"), "a-b-c_d")
+
+    def testArmGroupBaselineAndRunArms(self) -> None:
+        f_paired = self._group(
+            RunRequest("lsmio", "variants", f_variants=["no-footer", "no-manoff"])
+        )
+        self.assertTrue(f_paired.is_paired)
+        self.assertEqual(f_paired.baseline, f_paired.arms[0])
+        self.assertEqual(f_paired.run_arms, f_paired.arms[1:])
+
+        f_single = self._group(RunRequest("lsmio", "small"))
+        self.assertFalse(f_single.is_paired)
+        self.assertIsNone(f_single.baseline)
+        self.assertEqual(f_single.run_arms, f_single.arms)
+
+        f_backends = self._group(
+            RunRequest("lsmio", "small", f_mode="backends", f_backends=["native"])
+        )
+        self.assertFalse(f_backends.is_paired)
+        self.assertIsNone(f_backends.baseline)
+        self.assertEqual(f_backends.run_arms, f_backends.arms)
+
+    def testResolveVersionTagNormalAndFallbacks(self) -> None:
+        f_ok = [
+            SimpleNamespace(returncode=0, stdout="tybulut/bm-read-shift\n"),
+            SimpleNamespace(returncode=0, stdout="ec9eddb\n"),
+        ]
+        with mock.patch("lsmiotool.lib.arms.subprocess.run", side_effect=f_ok) as f_run:
+            self.assertEqual(
+                resolveVersionTag("/tmp/fake-repo"), "tybulut-bm-read-shift-ec9eddb"
+            )
+            self.assertEqual(f_run.call_count, 2)
+
+        f_default_dir_ok = [
+            SimpleNamespace(returncode=0, stdout="main\n"),
+            SimpleNamespace(returncode=0, stdout="1234567\n"),
+        ]
+        with mock.patch(
+            "lsmiotool.lib.arms.subprocess.run", side_effect=f_default_dir_ok
+        ):
+            self.assertEqual(resolveVersionTag(), "main-1234567")
+
+        with mock.patch(
+            "lsmiotool.lib.arms.subprocess.run",
+            return_value=SimpleNamespace(returncode=128, stdout=""),
+        ):
+            self.assertEqual(resolveVersionTag("/tmp/not-a-repo"), "unknown-unknown")
+
+        with mock.patch(
+            "lsmiotool.lib.arms.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="   \n"),
+        ):
+            self.assertEqual(resolveVersionTag("/tmp/empty-out"), "unknown-unknown")
+
+        with mock.patch(
+            "lsmiotool.lib.arms.subprocess.run", side_effect=OSError("git not found")
+        ):
+            self.assertEqual(resolveVersionTag("/tmp/no-git"), "unknown-unknown")
+
+        with mock.patch(
+            "lsmiotool.lib.arms.subprocess.run",
+            side_effect=subprocess.TimeoutExpired("git", 30),
+        ):
+            self.assertEqual(resolveVersionTag("/tmp/timeout"), "unknown-unknown")
+
+    def testEmptyBackendsListIsRefused(self) -> None:
+        f_req = SimpleNamespace(
+            target="lsmio", scale="small", mode="backends", backends=()
+        )
+        with self.assertRaisesRegex(ArmError, "requires at least one backend"):
+            resolveArmGroup(f_req, "NATIVE", "/opt/usr")
 
 
 class _Layout:

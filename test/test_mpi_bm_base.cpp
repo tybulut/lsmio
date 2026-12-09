@@ -35,12 +35,14 @@
 #include <mpi.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <lsmio/lsmio.hpp>
 #include <map>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "bm_base.hpp"
@@ -483,4 +485,85 @@ TEST_F(MPIBMBaseTest, SetupRunsOncePerObjectAndEachObjectRunsItsOwn) {
         ASSERT_EQ(second.run("C"), lsmio::BM_SUCCESS);
         EXPECT_EQ(second.readSource().source_world_rank, m_rank);
     }
+}
+
+namespace {
+
+class ReadCleanupBarrierBM : public FileBackedBM {
+  public:
+    int delayRank = 0;
+    int readCleanupChecks = 0;
+    bool peerStoreIntactAtReadCleanup = true;
+
+    int readCleanup() override {
+        if (mpiWorldRank == delayRank) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            std::error_code ec;
+            const bool exists = std::filesystem::exists(lastReadPath, ec);
+            const auto size = exists ? std::filesystem::file_size(lastReadPath, ec) : 0u;
+            if (ec || !exists || size == 0u) {
+                peerStoreIntactAtReadCleanup = false;
+            }
+            readCleanupChecks++;
+        }
+        return FileBackedBM::readCleanup();
+    }
+};
+
+class WriteCleanupBarrierBM : public FileBackedBM {
+  public:
+    int delayRank = 1;
+    bool peerMarkerSeenInReadPrepare = true;
+
+    int writePrepare(bool f_opt) override {
+        std::error_code ignored;
+        std::filesystem::remove(genDBPath(false, false) + ".cleanup_done", ignored);
+        return FileBackedBM::writePrepare(f_opt);
+    }
+
+    int writeCleanup() override {
+        if (mpiWorldRank == delayRank) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+        std::ofstream marker(genDBPath(false, false) + ".cleanup_done");
+        marker << "done\n";
+        marker.close();
+        return FileBackedBM::writeCleanup();
+    }
+
+    int readPrepare(bool f_opt) override {
+        const std::string peer_marker = readDBPath(false, false) + ".cleanup_done";
+        if (!std::filesystem::exists(peer_marker)) {
+            peerMarkerSeenInReadPrepare = false;
+        }
+        return FileBackedBM::readPrepare(f_opt);
+    }
+};
+
+}  // namespace
+
+TEST_F(MPIBMBaseTest, ShiftInterIterationBarrierWaitsForPeerReadCleanup) {
+    gConfigBM.iterations = 2;
+    gConfigBM.readShift = true;
+    gConfigBM.readShiftNodes = 2;
+    gConfigBM.readShiftDelay = 0.0;
+    ReadCleanupBarrierBM bm;
+    ASSERT_EQ(bm.run("InterIterBarrier"), lsmio::BM_SUCCESS);
+    if (m_rank == bm.delayRank) {
+        EXPECT_EQ(bm.readCleanupChecks, 2);
+        EXPECT_TRUE(bm.peerStoreIntactAtReadCleanup);
+    }
+    expectSameOnAllRanks(bm.phaseText());
+}
+
+TEST_F(MPIBMBaseTest, ShiftWriteToReadBarrierWithoutFlushOrDelayWaitsForPeerWriteCleanup) {
+    gConfigBM.iterations = 2;
+    gConfigBM.readShift = true;
+    gConfigBM.readShiftNodes = 2;
+    gConfigBM.readShiftDelay = 0.0;
+    gConfigBM.globalFlush = false;
+    WriteCleanupBarrierBM bm;
+    ASSERT_EQ(bm.run("WriteReadBarrier"), lsmio::BM_SUCCESS);
+    EXPECT_TRUE(bm.peerMarkerSeenInReadPrepare);
+    expectSameOnAllRanks(bm.phaseText());
 }
