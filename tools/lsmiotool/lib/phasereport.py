@@ -45,8 +45,7 @@ lsm-report.json (INV-22), and it writes nothing when no log holds a phase row (I
 import csv
 import os
 import re
-from collections.abc import Callable
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from lsmiotool.lib.data import readBmtoolLines
 from lsmiotool.lib.log import Console
@@ -99,7 +98,7 @@ PHASE_REPORT_COLUMNS: Tuple[str, ...] = (
 )
 
 # Columns of the EPOC++ phase report: the point and window columns of PHASE_REPORT_COLUMNS
-EPOCPP_PHASE_REPORT_COLUMNS: tuple[str, ...] = (
+EPOCPP_PHASE_REPORT_COLUMNS: Tuple[str, ...] = (
     ("nodes", "stripe", "block", "repeat", "prefix", "iteration", "side", "bytes")
     + PHASE_REPORT_COLUMNS[7:41]
     + ("legacy_row_us", "legacy_window", "legacy_check", "source_log")
@@ -165,7 +164,7 @@ class ParsedLog:
         self.m_headers: Dict[str, str] = {}
         self.m_mpi_disabled = False
         # True under EPOC++ '-m', False without it, None when the log does not say
-        self.m_synchronised: bool | None = None
+        self.m_synchronised: Optional[bool] = None
         # Phases: block prefixes in log order; records per prefix keyed by (iteration, side)
         self.m_blocks: List[str] = []
         self.m_records: Dict[str, Dict[Tuple[int, str], PhaseRecord]] = {}
@@ -503,8 +502,8 @@ def phaseRowsForSet(
 
 
 def epocppPhaseRows(
-    f_lines: Sequence[str], f_columns: dict[str, str], f_source_log: str
-) -> list[dict[str, str]]:
+    f_lines: Sequence[str], f_columns: Dict[str, str], f_source_log: str
+) -> List[Dict[str, str]]:
     """Return the phase rows of one EPOC++ run log; f_columns gives nodes, stripe, block, repeat.
 
     The legacy cross-check compares the window EPOC++'s own 'iwrite,'/'iread,' rows time: run

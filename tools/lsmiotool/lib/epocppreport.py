@@ -73,8 +73,7 @@ import csv
 import math
 import os
 import re
-from collections.abc import Iterator
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from lsmiotool.lib import log
 from lsmiotool.lib.benchmarks import EpocppAdapter
@@ -217,7 +216,7 @@ def parseRunLog(f_text: str) -> RunResult:
     )
 
 
-def _archiveLogs(f_arm_dir: str) -> Iterator[tuple[int, str, str, int, str, str, str]]:
+def _archiveLogs(f_arm_dir: str) -> Iterator[Tuple[int, str, str, int, str, str, str]]:
     """The run logs of an arm's archive: (nodes, rf, bs, repeat, date, name, path).
 
     Digit node dirs, non-symlink date dirs, names matching _OUT_RE, regular non-symlink files.
@@ -429,7 +428,7 @@ def _writeCsv(f_path: str, f_header: Sequence[str], f_rows: List[List[str]]) -> 
     os.replace(f_tmp, f_path)
 
 
-def armPhaseRows(f_arm_dir: str) -> list[dict[str, str]]:
+def armPhaseRows(f_arm_dir: str) -> List[Dict[str, str]]:
     """Every phase row of an arm's archive, in report order; reads only, writes nothing.
 
     Rows come from the logs' 'Phases:' blocks, ordered by node count, combination, date
@@ -444,7 +443,7 @@ def armPhaseRows(f_arm_dir: str) -> list[dict[str, str]]:
             f_l[5],
         ),
     )
-    f_rows: list[dict[str, str]] = []
+    f_rows: List[Dict[str, str]] = []
     for f_node, f_rf, f_bs, f_rep, f_date, f_name, f_path in f_logs:
         f_source = f"{f_node}/{f_date}/{f_name}"
         try:
@@ -464,7 +463,7 @@ def armPhaseRows(f_arm_dir: str) -> list[dict[str, str]]:
     return f_rows
 
 
-def writeArmPhaseReport(f_arm_dir: str) -> str | None:
+def writeArmPhaseReport(f_arm_dir: str) -> Optional[str]:
     """(Re)write outputs-<arm>/epocpp-phase-report.csv; its path, or None without rows (a
     report left from before is then removed)."""
     f_rows = armPhaseRows(f_arm_dir)

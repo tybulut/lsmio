@@ -28,9 +28,11 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <lsmio/PhaseTimeline.hpp>
+
 #include <fmt/format.h>
 
-#include <lsmio/PhaseTimeline.hpp>
+#include <cstddef>
 #include <stdexcept>
 
 namespace lsmio {
