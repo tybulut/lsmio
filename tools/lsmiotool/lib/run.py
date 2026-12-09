@@ -4974,10 +4974,15 @@ class RunOrchestrator:
             f_ior = isIorArmId(f_arm_id)
             f_epocpp = isEpocppArmId(f_arm_id)
             f_kind = "epocpp" if f_epocpp else "ior" if f_ior else "lsm"
+            f_plan = f_ctxs[0]["plan"]
+            f_combos = getattr(f_plan, "combinations", None) or ()
             f_stripes = (
                 None
-                if getattr(f_ctxs[0]["plan"].profile, "lustre", True)
-                else (str(RunPlanner.NON_LUSTRE_STRIPE_COUNT),)
+                if getattr(f_plan.profile, "lustre", True)
+                else (
+                    tuple(dict.fromkeys(str(f_c.stripe_count) for f_c in f_combos))
+                    or (str(RunPlanner.NON_LUSTRE_STRIPE_COUNT),)
+                )
             )
             try:
                 if not (

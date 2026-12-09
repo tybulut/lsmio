@@ -3891,12 +3891,21 @@ class CompareDatasetBuilderTest(unittest.TestCase):
                 "w",
                 encoding="utf-8",
             ) as f_f:
-                f_f.write("Starting WRITE test...\n")
-                f_f.write("WRITE: 100.0 MiB/s (1.0 s)\n")
-                f_f.write("Starting READ test...\n")
-                f_f.write("READ: 200.0 MiB/s (0.5 s)\n")
-        f_ds_od = CompareDatasetBuilder(
-            self._request("lsmio", [f_ondemand_dir], f_metrics=("write",))
-        ).build()
+                f_f.write(
+                    "access,max(MiB)/s,min(MiB)/s,mean(MiB)/s,total(MiB),total(Ops),iter\n"
+                )
+                f_f.write("write,100.0,90.0,95.0,1024,1024,10\n")
+                f_f.write("read,200.0,180.0,190.0,1024,1024,10\n")
+        with patch("lsmiotool.lib.log.Console.warning") as f_warn:
+            f_ds_od = CompareDatasetBuilder(
+                self._request("lsmio", [f_ondemand_dir], f_metrics=("write",))
+            ).build()
         self.assertEqual(len(f_ds_od.pngs[0].figure.grid), 1)
-        self.assertEqual(f_ds_od.pngs[0].figure.grid[0][0].title, "Write, 1M blocks")
+        f_panel = f_ds_od.pngs[0].figure.grid[0][0]
+        self.assertEqual(f_panel.title, "Write, 1M blocks")
+        self.assertFalse(f_panel.no_data)
+        self.assertEqual(f_panel.values, ((0, (100.0,)),))
+        f_warn_msgs = [str(f_c.args[0]) for f_c in f_warn.call_args_list if f_c.args]
+        for f_msg in f_warn_msgs:
+            self.assertNotIn("4-", f_msg)
+            self.assertNotIn("16-", f_msg)

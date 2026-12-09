@@ -116,6 +116,8 @@ def isUnderHomePrefix(f_path: str, f_environ: Mapping[str, str]) -> bool:
         if f_path.startswith(f_pref):
             return True
         f_real = os.path.realpath(f_pref)
+        if f_pref.endswith("/") and not f_real.endswith("/"):
+            f_real += "/"
         if f_real != f_pref and f_path.startswith(f_real):
             return True
     return False

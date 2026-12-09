@@ -525,10 +525,14 @@ class ArchiveEngine:
         else:
             from lsmiotool.lib.run import RunPlanner
 
+            f_combos = getattr(f_resolved.manifest, "combinations", None) or ()
             f_stripes = (
                 None
                 if getattr(f_resolved.manifest.site, "lustre", True)
-                else (str(RunPlanner.NON_LUSTRE_STRIPE_COUNT),)
+                else (
+                    tuple(dict.fromkeys(str(f_c.stripe_count) for f_c in f_combos))
+                    or (str(RunPlanner.NON_LUSTRE_STRIPE_COUNT),)
+                )
             )
             if not generateReports(f_target, f_stripe_counts=f_stripes):
                 Console.warning(f"No lsm-report.csv rows for {f_target}")

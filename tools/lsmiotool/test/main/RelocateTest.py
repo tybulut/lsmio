@@ -247,6 +247,17 @@ class RelocateTest(unittest.TestCase):
         self.assertTrue(isUnderHomePrefix(os.path.join(f_nope, "x"), f_nope_env))
         self.assertFalse(isUnderHomePrefix("/work/x", f_nope_env))
 
+        # A trailing slash is preserved on the resolved real path so siblings do not match
+        f_slash_env = {"BM_HOME_PREFIXES": f_sym + "/"}
+        self.assertTrue(isUnderHomePrefix(os.path.join(f_sym, "u", "x"), f_slash_env))
+        self.assertTrue(
+            isUnderHomePrefix(os.path.join(f_real_home, "u", "x"), f_slash_env)
+        )
+        self.assertFalse(isUnderHomePrefix(f_sym + "_work/x", f_slash_env))
+        self.assertFalse(isUnderHomePrefix(f_real_home + "_work/x", f_slash_env))
+        f_real_slash_env = {"BM_HOME_PREFIXES": f_real_home + "/"}
+        self.assertFalse(isUnderHomePrefix(f_real_home + "_work/x", f_real_slash_env))
+
     def testCirrusSymlinkedHomeRelocates(self) -> None:
         """A worker under the resolved path of a symlinked home prefix relocates (Cirrus /home)."""
         f_real_home = self._makeSymlinkedHome()
