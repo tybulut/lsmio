@@ -5950,7 +5950,7 @@ class RunOrchestratorTest(unittest.TestCase):
                 self.assertEqual(f_orch.exitCode, 0)
 
     def testOffLustreGroupArchivePassesNonLustreStripeCount(self) -> None:
-        """RunOrchestrator._archiveGroup passes f_stripe_counts=('4',) when profile.lustre is False."""
+        """RunOrchestrator._archiveGroup passes f_stripe_counts=('1',) when profile.lustre is False."""
         f_base = self.m_viking_profile
         f_non_lustre = SiteProfile(
             f_name=f_base.name,
@@ -5968,7 +5968,7 @@ class RunOrchestratorTest(unittest.TestCase):
             f_lustre_pools=f_base.lustre_pools,
             f_lustre=False,
         )
-        for f_profile, f_expected_stripes in ((f_non_lustre, ("4",)), (f_base, None)):
+        for f_profile, f_expected_stripes in ((f_non_lustre, ("1",)), (f_base, None)):
             with self.subTest(lustre=f_profile.lustre):
                 f_reporter = _HookReporter()
                 f_orch = self._groupOrch(f_reporter)

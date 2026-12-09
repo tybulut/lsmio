@@ -228,8 +228,8 @@ class AllocationControllerTest(unittest.TestCase):
                 self.assertEqual(f_res.payload["status"], "success")
                 self.assertEqual(f_res.payload["exit_code"], 0)
 
-    def testNonLustreSiteSkipsStripingAndRunsStripeFourOnly(self) -> None:
-        """lustre: false plans only the 4-stripe combinations, keeps the flag in the
+    def testNonLustreSiteSkipsStripingAndRunsStripeOneOnly(self) -> None:
+        """lustre: false plans only the 1-stripe combinations, keeps the flag in the
         manifest, and runs them without lfs setstripe."""
         f_dev = self.m_dev_profile
         f_non_lustre = SiteProfile(
@@ -251,7 +251,7 @@ class AllocationControllerTest(unittest.TestCase):
         f_doc, f_manifest_path, f_layout = self._createManifest(
             f_target="ior", f_scale="local", f_profile=f_non_lustre
         )
-        f_expected = ((4, "1M"), (4, "64K"), (4, "8M"))
+        f_expected = ((1, "1M"), (1, "64K"), (1, "8M"))
         self.assertFalse(f_doc.site.lustre)
         self.assertEqual(
             tuple((f_c.stripe_count, f_c.block_size) for f_c in f_doc.combinations),
@@ -277,12 +277,15 @@ class AllocationControllerTest(unittest.TestCase):
                 f_sp, f"c{f_stripe}_b{f_block}", f_ordinal=0
             )
             self.assertEqual(f_res.payload["status"], "success")
-        for f_block in ("1M", "64K", "8M"):
-            self.assertFalse(
-                os.path.exists(
-                    f_layout.pointControllerResultPath(f_sp, f"c16_b{f_block}", 0)
+        for f_stripe in (4, 16):
+            for f_block in ("1M", "64K", "8M"):
+                self.assertFalse(
+                    os.path.exists(
+                        f_layout.pointControllerResultPath(
+                            f_sp, f"c{f_stripe}_b{f_block}", 0
+                        )
+                    )
                 )
-            )
 
     def testEveryStageAndPositionContinues(self) -> None:
         """Tests a failure at each stage (stripe, stage assets, launch) is recorded and later combinations still run (bmtool run_matrix_workload)."""

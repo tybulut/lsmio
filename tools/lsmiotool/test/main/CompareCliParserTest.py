@@ -174,7 +174,7 @@ class CompareCliParserTest(unittest.TestCase):
             (["lsmio", "/a", "--nodes", "x"], "invalid node count"),
             (["lsmio", "/a", "--nodes", "²"], "invalid node count"),
             (["lsmio", "/a", "--nodes", "８"], "invalid node count"),
-            (["lsmio", "/a", "--stripes", "8"], "invalid stripe count"),
+            (["lsmio", "/a", "--stripes", "8"], "must be 1, 4 or 16"),
             (["lsmio", "/a", "--stripes", "٤"], "invalid stripe count"),
             (["lsmio", "/a", "--block", "2M"], "invalid block size"),
             (["lsmio", "/a", "--by", "x"], "Invalid --by value"),
@@ -183,6 +183,7 @@ class CompareCliParserTest(unittest.TestCase):
             (["ior", "/a", "--metrics", "cost"], "invalid metric 'cost'"),
             (["variants", "/a", "--metrics", "cost"], "invalid metric 'cost'"),
             (["lsmio", "/a", "read"], "is not a folder"),
+            (["lsmio", "/a", "1"], "is not a folder"),
             (["lsmio", "/a", "16"], "is not a folder"),
             (["lsmio", "/a", "1m"], "is not a folder"),
             (["lsmio", "/a", "runtime"], "is not a folder"),
@@ -401,6 +402,9 @@ class CompareCliParserTest(unittest.TestCase):
         self.assertEqual(
             CompareCliParser.COMBINATIONS,
             (
+                (1, "64K"),
+                (1, "1M"),
+                (1, "8M"),
                 (4, "64K"),
                 (4, "1M"),
                 (4, "8M"),
@@ -411,7 +415,7 @@ class CompareCliParserTest(unittest.TestCase):
         )
         self.assertEqual(CompareCliParser.VALID_BY, ("nodes", "combinations"))
         self.assertEqual(CompareCliParser.VALID_STYLES, ("bars", "lines"))
-        self.assertEqual(CompareCliParser.VALID_STRIPES, (4, 16))
+        self.assertEqual(CompareCliParser.VALID_STRIPES, (1, 4, 16))
         self.assertEqual(CompareCliParser.VALID_BLOCKSIZES, ("64K", "1M", "8M"))
 
     def testCompareRequestDefaultsAndToDict(self) -> None:
@@ -567,6 +571,22 @@ class CompareCliParserTest(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 CompareRequest("lsmio", ["/a"], f_output_dir=val)
+
+    def testStripesOneAcceptedAndCanonicalized(self) -> None:
+        """--stripes 1 and --stripes 1,4 are accepted, bare '1' is refused, and invalid --stripes mentions 1, 4 or 16."""
+        req1 = parseCompareArguments(["lsmio", "/a", "--stripes", "1"])
+        self.assertEqual(req1.stripes, (1,))
+
+        req14 = parseCompareArguments(["lsmio", "/a", "--stripes", "4,1"])
+        self.assertEqual(req14.stripes, (1, 4))
+
+        with self.assertRaises(CompareCliParseError) as bare_ctx:
+            parseCompareArguments(["lsmio", "/a", "1"])
+        self.assertIn("is not a folder", str(bare_ctx.exception))
+
+        with self.assertRaises(CompareCliParseError) as bad_ctx:
+            parseCompareArguments(["lsmio", "/a", "--stripes", "8"])
+        self.assertIn("1, 4 or 16", str(bad_ctx.exception))
 
 
 if __name__ == "__main__":

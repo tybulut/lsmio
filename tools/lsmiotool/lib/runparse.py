@@ -1682,13 +1682,12 @@ class LmpLogExtractor:
 
 
 def _bmtoolComboOrder(f_combo: Combination) -> Tuple[int, int]:
-    """Sort key for bmtool's combination loop order: rf 4, 16; bs 64K, 1M, 8M."""
+    """Sort key for bmtool's combination loop order: rf 1, 4, 16; bs 64K, 1M, 8M."""
     f_rf = str(f_combo.stripe_count)
     f_bs = str(f_combo.block_size)
+    f_stripes = ("1",) + data.BMTOOL_STRIPE_COUNTS
     return (
-        data.BMTOOL_STRIPE_COUNTS.index(f_rf)
-        if f_rf in data.BMTOOL_STRIPE_COUNTS
-        else len(data.BMTOOL_STRIPE_COUNTS),
+        f_stripes.index(f_rf) if f_rf in f_stripes else len(f_stripes),
         data.BMTOOL_BLOCK_SIZES.index(f_bs)
         if f_bs in data.BMTOOL_BLOCK_SIZES
         else len(data.BMTOOL_BLOCK_SIZES),

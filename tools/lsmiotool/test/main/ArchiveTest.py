@@ -1002,8 +1002,8 @@ class ArchiveCommandTest(unittest.TestCase):
                 parseArchiveArguments(f_argv)
 
     def testOffLustreArchivePassesNonLustreStripeCount(self) -> None:
-        """ArchiveEngine.archiveRunRoot forwards f_stripe_counts=('4',) when site.lustre is False."""
-        for f_lustre, f_expected_stripes in ((False, ("4",)), (True, None)):
+        """ArchiveEngine.archiveRunRoot forwards f_stripe_counts=('1',) when site.lustre is False."""
+        for f_lustre, f_expected_stripes in ((False, ("1",)), (True, None)):
             with self.subTest(lustre=f_lustre):
                 f_run_root = self._lsmiotoolRun(
                     f"run-20261010T000000Z-lustre-{int(f_lustre)}", f_variant=None

@@ -312,6 +312,32 @@ class EpocppReportTest(EpocppArchiveFixture):
             )
             self.assertEqual(f_rows[0]["DataCheck"], f_check, f_arm)
 
+    def testStripeOneCombinationsOrderedBeforeLustre(self) -> None:
+        self._arm(
+            "epocpp-posix",
+            "POSIX",
+            {
+                (2, 1, "8M"): [_log(10.0, self.m_payload)],
+                (2, 1, "64K"): [_log(11.0, self.m_payload)],
+                (2, 1, "1M"): [_log(12.0, self.m_payload)],
+                (2, 4, "1M"): [_log(13.0, self.m_payload)],
+            },
+        )
+        f_rows = _rows(
+            epocppreport.writeArmReport(
+                os.path.join(self.m_scale, "outputs-epocpp-posix")
+            )
+        )
+        self.assertEqual(
+            [(f_r["N"], f_r["Stripes"], f_r["BlockSize"]) for f_r in f_rows],
+            [
+                ("2", "1", "1M"),
+                ("2", "1", "64K"),
+                ("2", "1", "8M"),
+                ("2", "4", "1M"),
+            ],
+        )
+
     def testCostReportOrdersBackendsAsTheyRun(self) -> None:
         self._standardArchive()
         self._arm(

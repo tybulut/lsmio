@@ -42,6 +42,9 @@ from lsmiotool.lib import arms, cli, data, epocppreport, export, log, output, va
 
 # (stripes, block) combinations recognized across benchmarks
 COMBINATIONS: Tuple[Tuple[int, str], ...] = (
+    (1, "64K"),
+    (1, "1M"),
+    (1, "8M"),
     (4, "64K"),
     (4, "1M"),
     (4, "8M"),
@@ -67,6 +70,19 @@ METRIC_Y_LABELS: Dict[str, str] = {
     "runtime": "Min runtime (s)",
     "cost": "I/O cost (s): Min runtime minus the baseline's",
 }
+
+
+def _comboTitle(f_s: int, f_bl: str) -> str:
+    if f_s == 1:
+        return f"{f_bl} blocks"
+    return f"{f_s} stripes / {f_bl} blocks"
+
+
+def _comboCategory(f_s: int, f_bl: str) -> str:
+    if f_s == 1:
+        return f"{f_bl} blocks"
+    return f"{f_s} stripes\n{f_bl} blocks"
+
 
 DELTA_Y_LABEL = "% change vs base"
 
@@ -1611,7 +1627,9 @@ class CompareDatasetBuilder:
             for f_stripe_val in f_canon_stripes:
                 if f_stripe_val not in f_held_stripes_set:
                     f_held_list_s = [
-                        f_s for f_s in (4, 16) if f_s in f_held_stripes_set
+                        f_s
+                        for f_s in cli.CompareCliParser.VALID_STRIPES
+                        if f_s in f_held_stripes_set
                     ]
                     raise CompareSelectionError(
                         f"--stripes {f_stripe_val}: the folders hold {', '.join(str(f_s) for f_s in f_held_list_s)}"
@@ -1824,7 +1842,7 @@ class CompareDatasetBuilder:
                     for f_n in f_charted_nodes:
                         f_row_panels: List[ComparePanel] = []
                         for f_metric in f_charted_metrics:
-                            f_p_title = f"{METRIC_TITLES[f_metric]}, {f_s} stripes / {f_bl} blocks, {f_n} nodes"
+                            f_p_title = f"{METRIC_TITLES[f_metric]}, {_comboTitle(f_s, f_bl)}, {f_n} nodes"
                             f_y_label = (
                                 DELTA_Y_LABEL
                                 if f_load.variants_kind in ("paired", "versioned")
@@ -1924,7 +1942,9 @@ class CompareDatasetBuilder:
                     for f_s, f_bl in f_charted_combinations:
                         f_row_panels = []
                         for f_metric in f_charted_metrics:
-                            f_p_title = f"{METRIC_TITLES[f_metric]}, {f_s} stripes / {f_bl} blocks"
+                            f_p_title = (
+                                f"{METRIC_TITLES[f_metric]}, {_comboTitle(f_s, f_bl)}"
+                            )
                             f_y_label = (
                                 DELTA_Y_LABEL
                                 if f_load.variants_kind in ("paired", "versioned")
@@ -2026,7 +2046,7 @@ class CompareDatasetBuilder:
                     f_row_panels = []
                     for f_metric in f_charted_metrics:
                         f_p_title = (
-                            f"{METRIC_TITLES[f_metric]}, {f_s} stripes / {f_bl} blocks"
+                            f"{METRIC_TITLES[f_metric]}, {_comboTitle(f_s, f_bl)}"
                         )
                         f_y_label = (
                             "Effective MiB/s"
@@ -2095,8 +2115,12 @@ class CompareDatasetBuilder:
 
             else:
                 f_x_categories = tuple(
-                    f"{f_s} stripes\n{f_bl} blocks"
-                    for f_s, f_bl in f_charted_combinations
+                    _comboCategory(f_s, f_bl) for f_s, f_bl in f_charted_combinations
+                )
+                f_x_label = (
+                    "Block size"
+                    if all(f_s == 1 for f_s, _ in f_charted_combinations)
+                    else "Stripes / block size"
                 )
 
                 for f_n in f_charted_nodes:
@@ -2164,7 +2188,7 @@ class CompareDatasetBuilder:
 
                     f_fig = CompareFigure(
                         title=f_fig_title,
-                        x_label="Stripes / block size",
+                        x_label=f_x_label,
                         x_categories=f_x_categories,
                         grid=tuple(f_grid_rows),
                         series=f_all_series,

@@ -287,10 +287,10 @@ Environment configurations are loaded from `RUN_PROFILES` in `etc/environments.j
   - `viking2`: Slurm scheduler (`srun --mpi=pmix` launcher, `END,FAIL` mail, pool configuration); the profile's optional `srun_mpi` key sets `--mpi` because its Open MPI 5 module sets `SLURM_MPI_TYPE=none`, which leaves ranks without PMIx
   - `archer2`: Slurm scheduler (`srun` launcher, `standard` partition/QoS)
   - `cirrus`: Slurm scheduler (`srun` launcher, `standard` partition/QoS, `"exclusive": true` because Cirrus rejects node-count jobs without `--exclusive`); benchmark roots and install prefix on `/epccfs/e281/e281/<user>` (VAST, not Lustre: the profile sets `"lustre": false`). Detected from the `cirrus` group word (e.g. `cirrus-ex-login`) or a `cirrus` hostname, or `LSMIO_ENV=CIRRUS`; a `cirrus` hostname wins over an `archer2` group (hostnames are checked before groups), and an `archer2` group wins over a `cirrus` group on a hostname that names neither
-    - Which Cirrus results to use: only the stripe-4 combinations (`c4_b1M`, `c4_b64K`, `c4_b8M`) are run, and their results are the ones to use; a stripe count has no effect off Lustre. A Cirrus run tree has data directories for those three only (`data/c4/b1M`, `data/c4/b64K`, `data/c4/b8M`). `hdd` and `ssd` are the same directory on Cirrus (`/epccfs`, VAST over NFS, the only target writable from compute nodes; checked 2026-12-07 on login and compute nodes), so `--ssd` is refused there (see `--ssd`). No Lustre or stripe comparison comes from Cirrus; run those on ARCHER2.
+    - Which Cirrus results to use: only the sentinel stripe-1 combinations (`c1_b1M`, `c1_b64K`, `c1_b8M`) are run, and their results are the ones to use; a stripe count has no effect off Lustre. A Cirrus run tree has data directories for those three only (`data/c1/b1M`, `data/c1/b64K`, `data/c1/b8M`). `hdd` and `ssd` are the same directory on Cirrus (`/epccfs`, VAST over NFS, the only target writable from compute nodes; checked 2026-12-07 on login and compute nodes), so `--ssd` is refused there (see `--ssd`). No Lustre or stripe comparison comes from Cirrus; run those on ARCHER2.
   - `isambard`: PBS scheduler (`aprun` launcher, `abe` mail, fixed 6-hour walltime per run: a job running several arms, e.g. `backends`, `run ior` setups or a baseline with its variants, gets 6 hours per arm, capped at 48 hours. The job is sized for every arm of the request, also when `--resume` skips some)
   - `dev`: Fake scheduler & launcher (test-only profile)
-- **Non-Lustre sites**: the optional profile key `lustre` (absent means `true`) set to `false` marks benchmark roots that are not Lustre. Runs then skip `lfs setstripe` and plan only the 4-stripe combinations (`c4_b1M`, `c4_b64K`, `c4_b8M`), since a stripe count has no effect. Every computed Slurm walltime (the formulas in this README) is sized for the 6 combinations, so off Lustre its per-run part is scaled to the 3 planned ones and rounded up: the `2 +` base hours stay, the rest is halved (the epocpp table hours are halved whole), before `--fast` and the clamps; `--time` is not scaled; the manifest's `site` records `"lustre": false` (the key is written only when false).
+- **Non-Lustre sites**: the optional profile key `lustre` (absent means `true`) set to `false` marks benchmark roots that are not Lustre. Runs then skip `lfs setstripe` and plan only the sentinel stripe-1 combinations (`c1_b1M`, `c1_b64K`, `c1_b8M`), since a stripe count has no effect. Every computed Slurm walltime (the formulas in this README) is sized for the 6 combinations, so off Lustre its per-run part is scaled to the 3 planned ones and rounded up: the `2 +` base hours stay, the rest is halved (the epocpp table hours are halved whole), before `--fast` and the clamps; `--time` is not scaled; the manifest's `site` records `"lustre": false` (the key is written only when false).
 - **Certification status**: All production profiles are in `configured` state (pending opt-in live site certification). No external live certification is claimed.
 - **Slurm Credentials**: Slurm profiles (`viking`, `viking2`, `archer2`, `cirrus`) require valid `SB_ACCOUNT` and `SB_EMAIL` in the environment (`os.environ`), validated prior to run mutation. PBS (`isambard`) and DEV (`dev`) do not require or render Slurm credentials. Credentials are not stored in the immutable `manifest.json`.
 
@@ -597,7 +597,7 @@ By default, `lsmiotool compare` charts everything held across the specified fold
   - Default for `lsmio`, `ior`, `variants`: `write,read`.
   - Default for `epocpp`: `runtime,write,read` (`cost` is included only when explicitly listed).
 - `--nodes <list>`: Comma-separated list of node counts to include (e.g., `--nodes 16` or `--nodes 8,16`).
-- `--stripes <list>`: Comma-separated list of stripe counts to include: `4`, `16`, or `4,16`.
+- `--stripes <list>`: Comma-separated list of stripe counts to include: `1`, `4`, `16`, e.g. `--stripes 4,16`.
 - `--block <list>`: Comma-separated list of block sizes to include: `64K`, `1M`, `8M`, or e.g. `64K,8M`.
 - `--output-dir <dir>`: Directory where output PNG charts are written (default: current working directory). The directory is created only after pre-flight validations pass and charts are ready to write.
 
@@ -614,7 +614,7 @@ Options may appear anywhere after the benchmark word, interleaved with folder ar
 
 - **`--by nodes` (Default)**:
   - Generates a single PNG chart covering all charted node counts.
-  - Grid: A row per stripe/block combination (in canonical stripes-major order: `4/64K`, `4/1M`, `4/8M`, `16/64K`, `16/1M`, `16/8M`), and a column per metric.
+  - Grid: A row per stripe/block combination (in canonical stripes-major order: `1/64K`, `1/1M`, `1/8M`, `4/64K`, `4/1M`, `4/8M`, `16/64K`, `16/1M`, `16/8M`), and a column per metric.
   - Horizontal x-axis: Node count.
   - Series: Grouped bars or line series per arm.
 - **`--by combinations`**:
