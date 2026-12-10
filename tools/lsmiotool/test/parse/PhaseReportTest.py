@@ -66,17 +66,16 @@ def timeline(
     f_data: int = 1000000,
     f_close: int = 500000,
     f_delete: int = 50000,
-    f_close_gap: int = 100,
 ) -> Timeline:
     """Return the timeline of one consistent rank (MIN == MAX) of a side that starts at f_start.
 
-    openDone sits 100 us and closeDone f_close_gap us before the barrier exits that follow them.
+    openDone and closeDone each sit 100 us before the barrier exits that follow them.
     """
     f_after_open = f_start + f_open
     f_open_done = f_after_open - 100
     f_before_close = f_after_open + f_data
     f_after_close = f_before_close + f_close
-    f_close_done = f_after_close - f_close_gap
+    f_close_done = f_after_close - 100
     f_points = [
         f_start,
         f_open_done,
@@ -214,7 +213,7 @@ class PhaseReportTest(unittest.TestCase):
     # ---- parsing ----
 
     def testHeaderValuesAndMpiDisabled(self) -> None:
-        # the removed keys (durability, rankShift*, globalFlush, leveldbCloseFlush) are ignored
+        # durability and leveldbCloseFlush are ignored on this branch; rankShift* and globalFlush are read
         f_parsed = parseRankLog(
             [
                 " MPI: Enabled",
@@ -238,6 +237,12 @@ class PhaseReportTest(unittest.TestCase):
             f_parsed.m_headers,
             {
                 "mpi-barrier": "1",
+                "rankShift": "1",
+                "rankShiftNodes": "simulated:3",
+                "rankShiftSelfRanks": "0",
+                "rankShiftSameHostRanks": "1",
+                "rankShiftDelay": "10",
+                "globalFlush": "1",
                 "perRankPath": "1",
                 "rocksdbVersion": "9.11.2",
                 "leveldbVersion": "1.23",
@@ -565,8 +570,8 @@ class PhaseReportTest(unittest.TestCase):
 
     def testPhaseReportColumnsOrder(self) -> None:
         f_columns = PHASE_REPORT_COLUMNS
-        self.assertEqual(len(f_columns), 47)
-        self.assertEqual(len(set(f_columns)), 47)
+        self.assertEqual(len(f_columns), 53)
+        self.assertEqual(len(set(f_columns)), 53)
         self.assertEqual(
             f_columns[:7],
             ("nodes", "stripe", "block", "prefix", "iteration", "side", "bytes"),
@@ -609,23 +614,19 @@ class PhaseReportTest(unittest.TestCase):
             (
                 "legacy_row_us",
                 "legacy_check",
+                "rank_shift",
+                "rank_shift_nodes",
+                "rank_shift_self_ranks",
+                "rank_shift_same_host_ranks",
                 "per_rank_path",
                 "rocksdb_version",
                 "leveldb_version",
+                "rank_shift_delay_s",
+                "global_flush",
                 "source_log",
             ),
         )
-        for f_removed in (
-            "gap_us",
-            "durability",
-            "rank_shift",
-            "rank_shift_nodes",
-            "rank_shift_self_ranks",
-            "rank_shift_same_host_ranks",
-            "leveldb_close_flush",
-            "rank_shift_delay_s",
-            "global_flush",
-        ):
+        for f_removed in ("gap_us", "durability", "leveldb_close_flush"):
             self.assertNotIn(f_removed, f_columns)
 
     # ---- legacy cross-check ----
@@ -850,13 +851,16 @@ class PhaseReportTest(unittest.TestCase):
     # ---- header columns ----
 
     def testHeaderColumns(self) -> None:
-        # the old lines (durability, rankShift, globalFlush) are ignored and give no column
         f_header = BARRIER_HEADER + [
             " perRankPath: 1",
             " rocksdbVersion: 9.11.2",
             " leveldbVersion: 1.23",
             " durability: engine",
             " rankShift: 1",
+            " rankShiftNodes: simulated:3",
+            " rankShiftSelfRanks: 0",
+            " rankShiftSameHostRanks: 2",
+            " rankShiftDelay: 10",
             " globalFlush: 1",
         ]
         f_rows, f_warn = self.setRows(
@@ -866,21 +870,54 @@ class PhaseReportTest(unittest.TestCase):
         f_row = f_rows[0]
         self.assertEqual(
             [f_row[f_c] for f_c in PHASE_REPORT_COLUMNS[43:]],
-            ["1", "9.11.2", "1.23", "rank_0.log"],
+            [
+                "1",
+                "simulated:3",
+                "0",
+                "2",
+                "1",
+                "9.11.2",
+                "1.23",
+                "10",
+                "1",
+                "rank_0.log",
+            ],
         )
-        self.assertEqual(
-            PHASE_REPORT_COLUMNS[-4:],
-            ("per_rank_path", "rocksdb_version", "leveldb_version", "source_log"),
+        self.assertEqual(len(PHASE_REPORT_COLUMNS), 53)
+        self.assertNotIn("durability", f_row)
+
+        # Without rankShift (0 or absent), shift detail columns stay empty
+        f_unshifted, _ = self.setRows(
+            rankLogLines(
+                [sampleSuite(f_iterations=1)],
+                BARRIER_HEADER
+                + [" rankShift: 0", " rankShiftNodes: shared", " rankShiftDelay: 60"],
+            )
         )
-        self.assertEqual(len(PHASE_REPORT_COLUMNS), 47)
-        for f_removed in ("durability", "rank_shift", "global_flush"):
-            self.assertNotIn(f_removed, f_row)
+        self.assertEqual(f_unshifted[0]["rank_shift"], "0")
+        for f_col in (
+            "rank_shift_nodes",
+            "rank_shift_self_ranks",
+            "rank_shift_same_host_ranks",
+            "rank_shift_delay_s",
+        ):
+            self.assertEqual(f_unshifted[0][f_col], "")
 
     def testHeaderColumnsEmptyWithoutTheLines(self) -> None:
         f_rows, _ = self.setRows(
             rankLogLines([sampleSuite(f_iterations=1)], BARRIER_HEADER)
         )
-        for f_column in ("per_rank_path", "rocksdb_version", "leveldb_version"):
+        for f_column in (
+            "rank_shift",
+            "rank_shift_nodes",
+            "rank_shift_self_ranks",
+            "rank_shift_same_host_ranks",
+            "per_rank_path",
+            "rocksdb_version",
+            "leveldb_version",
+            "rank_shift_delay_s",
+            "global_flush",
+        ):
             self.assertEqual(f_rows[0][f_column], "")
 
     # ---- set rules ----
@@ -998,9 +1035,9 @@ class PhaseReportTest(unittest.TestCase):
         self.assertTrue(f_raw.startswith(",".join(PHASE_REPORT_COLUMNS) + "\n"))
         self.assertNotIn("\r", f_raw)
         f_table = self.readReport(f_out)
-        self.assertEqual(len(f_table[0]), 47)
+        self.assertEqual(len(f_table[0]), 53)
         self.assertEqual(tuple(f_table[0]), PHASE_REPORT_COLUMNS)
-        self.assertTrue(all(len(f_r) == 47 for f_r in f_table))
+        self.assertTrue(all(len(f_r) == 53 for f_r in f_table))
         f_rows = [dict(zip(f_table[0], f_r)) for f_r in f_table[1:]]
         self.assertEqual(len(f_rows), len(f_sets) * 6)
         f_set_order = []
@@ -1062,7 +1099,7 @@ class PhaseReportTest(unittest.TestCase):
         self.assertEqual(len(f_keys), 8)
         self.assertEqual(len(set(f_keys)), 8)
         self.assertEqual(
-            {f_r[46] for f_r in f_table[1:]}, {"s4/rank_0.log", "s16/rank_0.log"}
+            {f_r[52] for f_r in f_table[1:]}, {"s4/rank_0.log", "s16/rank_0.log"}
         )
 
     def testWriterWritesNothingWithoutRowsAndKeepsAnExistingFile(self) -> None:
@@ -1115,10 +1152,16 @@ class PhaseReportTest(unittest.TestCase):
         )
 
 
+# The lines EPOC++ prints first in its results, verbatim from a real run
+EPOCPP_VERSION_LINES = [
+    "EPOC++ version: v1.0.0-958-gad1cdaf-dirty",
+    "LSMIO version: 0.4.4 (branch: tybulut/config-deps, commit: 1da6b5c)",
+]
 SYNC_M_LINE = (
-    "Synchronisation: -m: every timed dump and read-back runs MPI_Barrier before start, "
-    "after open, and before stop, so the windows are barrier-bracketed; each iteration's "
-    "duration is the slowest rank's window"
+    "Synchronisation: -m: every timed dump and read-back runs MPI_Barrier after the open and "
+    "after the close, so the windows are barrier-bracketed: from the exit of the after-open "
+    "barrier to the exit of the after-close barrier, the open outside them, as in LSMIO's "
+    "benchmarks; each iteration's duration is the slowest rank's window"
 )
 SYNC_NONE_LINE = (
     "Synchronisation: none (no -m): the ranks were not synchronised; each iteration's "
@@ -1152,27 +1195,26 @@ EPOCPP_COLUMNS = {"nodes": "1", "stripe": "2", "block": "1M", "repeat": "1"}
 
 def epocppSuite(
     f_prefix: str,
-    f_synchronised: bool,
     f_iterations: int = 2,
     f_bytes: int = 100 * ONE_MIB,
-    f_close_gap: int = 100,
+    f_with_open: bool = False,
 ) -> tuple[str, list[str], list[str], list[str]]:
     """Return a suite whose 'iwrite,'/'iread,' rows time the window EPOC++ times.
 
-    That is run (after_close max - before_open min) under '-m' and run_done without it. The
-    two differ by f_close_gap, the time from closeDone to the barrier exit after the close.
+    That is the legacy window (after_close max - after_open max), as in lsmio's benchmarks.
+    With f_with_open the rows also time the open, 2 ms (run: after_close max - before_open
+    min), as EPOC++ did before its window began after the open.
     """
     f_writes, f_reads, f_phases = [], [], []
     for f_iteration in range(f_iterations):
-        f_write = timeline(10000 + f_iteration * 4000000, f_close_gap=f_close_gap)
-        f_read = timeline(f_write[0][6] + 100000, f_close_gap=f_close_gap)
+        f_write = timeline(10000 + f_iteration * 4000000)
+        f_read = timeline(f_write[0][6] + 100000)
         for f_timeline, f_rows, f_name, f_side in (
             (f_write, f_writes, "iwrite", "write"),
             (f_read, f_reads, "iread", "read"),
         ):
-            f_us = f_timeline[0][5] - f_timeline[1][0]
-            if not f_synchronised:
-                f_us = f_timeline[2][2]
+            f_from = f_timeline[1][0] if f_with_open else f_timeline[0][2]
+            f_us = f_timeline[0][5] - f_from
             f_rows.append(legacyRow(f_name, f_bytes, f_us))
             f_phases.append(phaseRow(f_side, f_iteration, f_bytes, f_timeline))
     return (f_prefix, f_writes, f_reads, f_phases)
@@ -1184,10 +1226,10 @@ def epocppLog(
 ) -> list[str]:
     """Render an EPOC++ log as IOContainer::benchmarkResults prints it.
 
-    The 'Synchronisation:' line, per suite the Iteration/Phases/Spread/Bench blocks of both
-    sides, and after all of them the 'Phases:' blocks.
+    The version lines, the 'Synchronisation:' line, per suite the Iteration/Phases/Spread/Bench
+    blocks of both sides, and after all of them the 'Phases:' blocks.
     """
-    f_lines = list(f_sync)
+    f_lines = EPOCPP_VERSION_LINES + list(f_sync)
     for f_prefix, f_writes, f_reads, _ in f_suites:
         f_lines += ["", f"Iteration-WRITE: {f_prefix}"] + BM_HEADER + list(f_writes)
         f_lines += [""] + EPOCPP_PHASES_WRITE
@@ -1295,31 +1337,32 @@ class EpocppPhaseRowsTest(unittest.TestCase):
     # ---- rows ----
 
     def testRealLogWithMinusMPinsTheValues(self) -> None:
+        # The first two dumps of a 2-rank POSIX run with '-m', verbatim
         f_write0 = (
-            "phase,write,0,102043536,-68,-69,0,-22,0,0,23821,23821,23830,23830,"
-            "23837,23837,23839,23839,68,8,23899,23908"
+            "phase,write,0,102043536,-42,-42,-8,-17,0,0,25709,25622,25717,25629,"
+            "25725,25723,25727,25725,34,7,25760,25770"
         )
         f_read0 = (
-            "phase,read,0,102043536,1391400,1391400,1391417,1391417,1391417,1391417,"
-            "1397347,1397205,1397349,1397209,1397352,1397351,1397367,1397367,16,3,5949,5967"
+            "phase,read,0,102043536,1378123,1378123,1378139,1378139,1378140,1378140,"
+            "1385939,1385932,1385942,1385935,1385945,1385945,1385959,1385958,15,2,7818,7836"
         )
         f_write1 = (
-            "phase,write,1,102043488,-103,-103,0,-13,0,0,21479,21336,21486,21345,"
-            "21489,21489,21490,21490,103,9,21590,21594"
+            "phase,write,1,102043488,-80,-80,-3,-12,0,0,23496,23356,23501,23362,"
+            "23505,23505,23506,23506,77,5,23582,23587"
         )
         f_read1 = (
-            "phase,read,1,102043488,1261028,1261028,1261042,1261042,1261043,1261043,"
-            "1267129,1267105,1267131,1267107,1267133,1267133,1267145,1267144,13,1,6102,6116"
+            "phase,read,1,102043488,1247920,1247919,1247931,1247931,1247933,1247932,"
+            "1255725,1255668,1255726,1255669,1255729,1255728,1255741,1255740,11,1,7806,7821"
         )
         f_suite = (
             "POSIX:data",
             [
-                "iwrite,4070.79,4070.79,4070.79,97.32,42,1",
-                "iwrite,4506.84,4506.84,4506.84,97.32,42,1",
+                "iwrite,3782.80,3782.80,3782.80,97.32,42,1",
+                "iwrite,4140.24,4140.24,4140.24,97.32,42,1",
             ],
             [
-                "iread,16352.93,16352.93,16352.93,97.32,42,1",
-                "iread,15943.03,15943.03,15943.03,97.32,42,1",
+                "iread,12470.05,12470.05,12470.05,97.32,42,1",
+                "iread,12482.84,12482.84,12482.84,97.32,42,1",
             ],
             [f_write0, f_read0, f_write1, f_read1],
         )
@@ -1333,7 +1376,7 @@ class EpocppPhaseRowsTest(unittest.TestCase):
             self.assertEqual(set(f_row), set(EPOCPP_PHASE_REPORT_COLUMNS))
             self.assertEqual(f_row["source_log"], "4/2026-12-08/out-r01.txt")
             self.assertEqual(f_row["prefix"], "POSIX:data")
-            self.assertEqual(f_row["legacy_window"], "run")
+            self.assertEqual(f_row["legacy_window"], "legacy")
             self.assertEqual(f_row["legacy_check"], "ok")
             self.assertEqual(
                 (f_row["nodes"], f_row["stripe"], f_row["block"], f_row["repeat"]),
@@ -1341,34 +1384,36 @@ class EpocppPhaseRowsTest(unittest.TestCase):
             )
         f_w0, f_r0, f_w1, _ = f_rows
         self.assertEqual(f_w0["bytes"], "102043536")
+        # The row times the legacy window: the open (42 us here) is outside it
         self.assertEqual(
             (
-                f_w0["run_us"],
                 f_w0["legacy_us"],
+                f_w0["legacy_row_us"],
+                f_w0["run_us"],
                 f_w0["open_us"],
                 f_w0["run_done_us"],
                 f_w0["full_us"],
-                f_w0["legacy_row_us"],
             ),
-            ("23906", "23837", "69", "23899", "23908", "23907"),
+            ("25725", "25727", "25767", "42", "25760", "25770"),
         )
-        self.assertEqual((f_w1["run_us"], f_w1["legacy_row_us"]), ("21592", "21594"))
-        self.assertEqual((f_r0["run_us"], f_r0["legacy_row_us"]), ("5952", "5951"))
+        self.assertEqual((f_w1["legacy_us"], f_w1["legacy_row_us"]), ("23505", "23506"))
+        self.assertEqual((f_r0["legacy_us"], f_r0["legacy_row_us"]), ("7805", "7804"))
 
-    def testRealLogWithoutMinusMPinsTheValues(self) -> None:
+    def testRealLogWithoutMinusMHasNoCheck(self) -> None:
+        # The first dump of a 2-rank POSIX run without '-m', verbatim
         f_suite = (
             "POSIX:data",
-            ["iwrite,4165.76,4165.76,4165.76,97.32,42,1"],
-            ["iread,16257.32,16257.32,16257.32,97.32,42,1"],
+            ["iwrite,4003.80,4003.80,4003.80,97.32,42,1"],
+            ["iread,14410.82,14410.82,14410.82,97.32,42,1"],
             [
                 (
-                    "phase,write,0,102043536,-44,-64,0,0,0,0,23311,23215,23316,23223,"
-                    "23316,23223,23318,23226,64,8,23361,23362"
+                    "phase,write,0,102043536,-34,-40,-5,-8,0,0,24301,24232,24306,24239,"
+                    "24306,24239,24307,24241,35,7,24346,24347"
                 ),
                 (
-                    "phase,read,0,102043536,1446406,1446388,1446425,1446406,1446426,"
-                    "1446406,1452391,1452338,1452393,1452341,1452393,1452341,1452428,"
-                    "1452409,19,2,5986,6040"
+                    "phase,read,0,102043536,1380090,1380085,1380106,1380100,1380107,"
+                    "1380100,1386855,1386852,1386858,1386854,1386858,1386854,1386877,"
+                    "1386870,16,2,6768,6787"
                 ),
             ],
         )
@@ -1381,13 +1426,13 @@ class EpocppPhaseRowsTest(unittest.TestCase):
                     f_r["legacy_window"],
                     f_r["legacy_check"],
                     f_r["legacy_row_us"],
-                    f_r["run_done_us"],
+                    f_r["legacy_us"],
                 )
                 for f_r in f_rows
             ],
             [
-                ("write", "run_done", "ok", "23362", "23361"),
-                ("read", "run_done", "ok", "5986", "5986"),
+                ("write", "", "n/a", "", "24306"),
+                ("read", "", "n/a", "", "6751"),
             ],
         )
 
@@ -1408,34 +1453,33 @@ class EpocppPhaseRowsTest(unittest.TestCase):
         self.assertIn("4/2026-12-08/out-r01.txt", f_warn.call_args.args[0])
         self.assertIn("disagrees", f_warn.call_args.args[0])
 
-    def testSyntheticSuitesAreOkUnderBothWindows(self) -> None:
-        for f_sync, f_flag, f_window in (
-            (SYNC_M_LINE, True, "run"),
-            (SYNC_NONE_LINE, False, "run_done"),
-        ):
-            f_rows, f_warn = self.rows(epocppLog([f_sync], [epocppSuite("p", f_flag)]))
-            f_warn.assert_not_called()
-            self.assertEqual(len(f_rows), 4)
-            self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"ok"})
-            self.assertEqual({f_r["legacy_window"] for f_r in f_rows}, {f_window})
+    def testSyntheticSuiteIsCheckedOnlyUnderMinusM(self) -> None:
+        f_rows, f_warn = self.rows(epocppLog([SYNC_M_LINE], [epocppSuite("p")]))
+        f_warn.assert_not_called()
+        self.assertEqual(len(f_rows), 4)
+        self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"ok"})
+        self.assertEqual({f_r["legacy_window"] for f_r in f_rows}, {"legacy"})
+        f_rows, f_warn = self.rows(epocppLog([SYNC_NONE_LINE], [epocppSuite("p")]))
+        f_warn.assert_not_called()
+        self.assertEqual(len(f_rows), 4)
+        for f_row in f_rows:
+            self.assertEqual(
+                (f_row["legacy_window"], f_row["legacy_row_us"], f_row["legacy_check"]),
+                ("", "", "n/a"),
+            )
 
-    def testWindowChoiceFollowsTheSynchronisationLine(self) -> None:
-        # closeDone sits 5 ms before the barrier exit, so run exceeds run_done by 5 ms
-        for f_sync, f_flag, f_window, f_other in (
-            (SYNC_M_LINE, True, "run", SYNC_NONE_LINE),
-            (SYNC_NONE_LINE, False, "run_done", SYNC_M_LINE),
-        ):
-            f_suite = epocppSuite("p", f_flag, f_close_gap=5000)
-            f_rows, f_warn = self.rows(epocppLog([f_sync], [f_suite]))
-            f_warn.assert_not_called()
-            self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"ok"})
-            self.assertEqual({f_r["legacy_window"] for f_r in f_rows}, {f_window})
-            f_rows, f_warn = self.rows(epocppLog([f_other], [f_suite]))
-            self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"mismatch"})
-            self.assertEqual(f_warn.call_count, 1)
+    def testRowsThatTimeTheOpenMismatchUnderMinusM(self) -> None:
+        # The 2 ms open is beyond the 1 ms slack: the check compares legacy, not run
+        f_suite = epocppSuite("p", f_with_open=True)
+        f_rows, f_warn = self.rows(epocppLog([SYNC_M_LINE], [f_suite]))
+        self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"mismatch"})
+        self.assertEqual(f_warn.call_count, 1)
+        f_rows, f_warn = self.rows(epocppLog([SYNC_NONE_LINE], [f_suite]))
+        self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"n/a"})
+        f_warn.assert_not_called()
 
     def testUnpairedWhenTheIwriteCountDiffers(self) -> None:
-        f_suite = epocppSuite("p", True)
+        f_suite = epocppSuite("p")
         f_short = (f_suite[0], f_suite[1][:1], f_suite[2], f_suite[3])
         f_rows, _ = self.rows(epocppLog([SYNC_M_LINE], [f_short]))
         f_checks = [(f_r["side"], f_r["legacy_check"]) for f_r in f_rows]
@@ -1450,7 +1494,7 @@ class EpocppPhaseRowsTest(unittest.TestCase):
         )
 
     def testNotApplicableWithoutSynchronisationLine(self) -> None:
-        f_rows, f_warn = self.rows(epocppLog([], [epocppSuite("p", True)]))
+        f_rows, f_warn = self.rows(epocppLog([], [epocppSuite("p")]))
         f_warn.assert_not_called()
         self.assertEqual(len(f_rows), 4)
         for f_row in f_rows:
@@ -1460,9 +1504,9 @@ class EpocppPhaseRowsTest(unittest.TestCase):
             )
 
     def testNotApplicableForAnUnreadableBandwidth(self) -> None:
-        f_suite = epocppSuite("p", False, f_iterations=1)
+        f_suite = epocppSuite("p", f_iterations=1)
         f_bad = (f_suite[0], ["iwrite,n/a,x,x,x,1,1"], f_suite[2], f_suite[3])
-        f_rows, _ = self.rows(epocppLog([SYNC_NONE_LINE], [f_bad]))
+        f_rows, _ = self.rows(epocppLog([SYNC_M_LINE], [f_bad]))
         self.assertEqual(
             [(f_r["side"], f_r["legacy_check"]) for f_r in f_rows],
             [("write", "n/a"), ("read", "ok")],
@@ -1470,10 +1514,8 @@ class EpocppPhaseRowsTest(unittest.TestCase):
         self.assertEqual(f_rows[0]["legacy_row_us"], "")
 
     def testTwoOutputBlocksPairWithTheirOwnRowsInLogOrder(self) -> None:
-        f_first = epocppSuite("POSIX:data", True, f_iterations=1)
-        f_second = epocppSuite(
-            "Native:data", True, f_iterations=1, f_bytes=50 * ONE_MIB
-        )
+        f_first = epocppSuite("POSIX:data", f_iterations=1)
+        f_second = epocppSuite("Native:data", f_iterations=1, f_bytes=50 * ONE_MIB)
         f_rows, f_warn = self.rows(epocppLog([SYNC_M_LINE], [f_first, f_second]))
         f_warn.assert_not_called()
         self.assertEqual(

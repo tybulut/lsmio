@@ -1450,7 +1450,7 @@ class LsmioLogExtractor:
                 raise ExtractionError(f"Rank log is empty: '{f_abs_path}'")
 
             try:
-                f_bm_agg.addLines(data.readBmtoolLines(f_abs_path))
+                f_bm_agg.addLines(data.readBmtoolLines(f_abs_path), f_abs_path)
             except OSError as f_err:
                 raise ExtractionError(
                     f"Failed to read rank log '{f_abs_path}': {f_err}"
@@ -1524,9 +1524,18 @@ class LsmioLogExtractor:
         f_r_xfer = parseInt(f_r_parts[4]) if len(f_r_parts) > 4 else 0
         f_r_iter = parseInt(f_r_parts[5]) if len(f_r_parts) > 5 else len(f_r_iters)
 
+        # A set whose rank logs disagree on rankShift has no read row: refuse it. Not an
+        # ExtractionError, so extractRun's skip of incomplete points does not swallow it
+        try:
+            f_agg_lines = f_bm_agg.aggLines()
+        except data.MixedReadShiftError as f_err:
+            raise data.MixedReadShiftError(
+                f"point '{f_point.pointId}' combination '{f_combo.name}': {f_err}"
+            ) from f_err
+
         return {
             "bmtool_agg": {
-                "lines": f_bm_agg.aggLines(),
+                "lines": f_agg_lines,
                 "ranks": f_bm_agg.fileCount,
             },
             "write": {

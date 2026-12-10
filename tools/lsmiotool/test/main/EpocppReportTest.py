@@ -831,7 +831,7 @@ def _phaseLog(f_synchronised: bool = True, f_phases: bool = True) -> str:
     """An EPOC++ --io-benchmark log in the real layout; f_phases False drops the 'Phases:'
     blocks (the 'Phases-WRITE:' blocks stay), as in logs of the earlier EPOC++."""
     f_sync = [SYNC_M_LINE if f_synchronised else SYNC_NONE_LINE]
-    f_lines = epocppLog(f_sync, [epocppSuite("POSIX:data", f_synchronised)])
+    f_lines = epocppLog(f_sync, [epocppSuite("POSIX:data")])
     if not f_phases:
         f_lines = f_lines[: f_lines.index("Phases: POSIX:data") - 1]
     return "\n".join(f_lines) + "\nRuntime = 30.000000\n"
@@ -913,7 +913,8 @@ class EpocppPhaseReportTest(EpocppArchiveFixture):
             [("0", "write"), ("0", "read"), ("1", "write"), ("1", "read")],
         )
         self.assertEqual(
-            {f_r["legacy_window"] for f_r in f_rows[: 2 * self.ROWS_PER_LOG]}, {"run"}
+            {f_r["legacy_window"] for f_r in f_rows[: 2 * self.ROWS_PER_LOG]},
+            {"legacy"},
         )
 
     def testSameRepeatInTwoDateDirsGivesBothLogsInDateOrder(self) -> None:
@@ -947,7 +948,9 @@ class EpocppPhaseReportTest(EpocppArchiveFixture):
         # Only the log with a 'Phases:' block gives rows
         self.assertEqual(len(f_rows), self.ROWS_PER_LOG)
         self.assertEqual({f_r["repeat"] for f_r in f_rows}, {"2"})
-        self.assertEqual({f_r["legacy_window"] for f_r in f_rows}, {"run_done"})
+        # Without '-m' (repeat 2) there is no legacy cross-check
+        self.assertEqual({f_r["legacy_window"] for f_r in f_rows}, {""})
+        self.assertEqual({f_r["legacy_check"] for f_r in f_rows}, {"n/a"})
 
     def testArmsWithoutRowsWriteNothing(self) -> None:
         f_wall = self._arm(
@@ -1049,8 +1052,15 @@ class EpocppPhaseReportTest(EpocppArchiveFixture):
         f_path = epocppreport.writeArmReport(f_arm)
         self.assertEqual(f_path, os.path.join(f_arm, epocppreport.ARM_REPORT_FILE))
         f_phase = os.path.join(f_arm, epocppreport.PHASE_REPORT_FILE)
-        self.assertEqual(len(_rows(f_phase)), 2 * self.ROWS_PER_LOG)
-        self.assertEqual({f_r["legacy_check"] for f_r in _rows(f_phase)}, {"ok"})
+        f_rows = _rows(f_phase)
+        self.assertEqual(len(f_rows), 2 * self.ROWS_PER_LOG)
+        # The log with '-m' is cross-checked, the one without is not
+        self.assertEqual(
+            {f_r["legacy_check"] for f_r in f_rows[: self.ROWS_PER_LOG]}, {"ok"}
+        )
+        self.assertEqual(
+            {f_r["legacy_check"] for f_r in f_rows[self.ROWS_PER_LOG :]}, {"n/a"}
+        )
 
     def testWriteArmReportWithoutReportRowsStillRunsThePhaseStep(self) -> None:
         f_arm = self._armDir()

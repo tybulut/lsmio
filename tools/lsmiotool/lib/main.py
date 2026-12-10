@@ -884,7 +884,7 @@ class CompareMain(BaseMain):
         return self.m_request
 
     def run(self) -> int:
-        from lsmiotool.lib import compare, plot
+        from lsmiotool.lib import compare, data, plot
 
         try:
             f_dataset = compare.CompareDatasetBuilder(self.m_request).build()
@@ -895,6 +895,8 @@ class CompareMain(BaseMain):
             compare.CompareKindError,
             compare.CompareSelectionError,
             compare.CompareNoDataError,
+            compare.CompareShiftError,
+            data.ReadShiftError,
         ) as f_err:
             log.Console.error(str(f_err))
             return 1

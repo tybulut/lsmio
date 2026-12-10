@@ -634,6 +634,8 @@ class LsmioAggOutput(IorAggOutput):
 
         # (nodes, stripe, block, rank logs) of every set that gets an agg file
         phase_sets: List[Tuple[str, str, str, List[str]]] = []
+        # (path relative to target_dir, lines) of every agg file, written once all are known
+        agg_files: List[Tuple[str, List[str]]] = []
 
         # Stage 1: N/agg-<rf>-<bs>-report.csv (generate_aggregates)
         node_counts = self._reportNodeCounts()
@@ -664,15 +666,18 @@ class LsmioAggOutput(IorAggOutput):
                     agg = data.LsmioBmtoolAggregate()
                     for path in rank_files:
                         agg.addFile(path)
-                    data.writeBmtoolLines(
-                        os.path.join(
-                            target_dir,
-                            n_count,
-                            data.aggReportFileName(s_count, s_size),
-                        ),
-                        agg.aggLines(),
+                    agg_path = os.path.join(
+                        n_count, data.aggReportFileName(s_count, s_size)
                     )
+                    try:
+                        agg_files.append((agg_path, agg.aggLines()))
+                    except data.MixedReadShiftError as err:
+                        # One read row cannot be both shifted and unshifted: refuse,
+                        # before any report is written
+                        raise data.MixedReadShiftError(f"{agg_path}: {err}") from err
                     phase_sets.append((n_count, s_count, s_size, rank_files))
+        for agg_path, agg_lines in agg_files:
+            data.writeBmtoolLines(os.path.join(target_dir, agg_path), agg_lines)
 
         # Stage 2: lsm-report.csv (generate_report)
         master_file = data.writeBmtoolMasterReport(target_dir)
@@ -804,10 +809,16 @@ def ensureLsmioReports(
 
     A zero-byte lsm-report.csv counts as missing. Mirrors bmtool include/archive.in.sh
     when f_require_logs is set: reports are generated only when rank logs
-    '*/*/out-*.txt*' (or a manifest.json) exist. Failures are logged, never raised.
+    '*/*/out-*.txt*' (or a manifest.json) exist. Failures are logged, never raised,
+    except rank logs that disagree on 'rankShift:' or carry an unrecognised value, which
+    are refused.
 
     Returns:
         True when a non-empty lsm-report.csv exists afterwards.
+
+    Raises:
+        data.ReadShiftError: If the rank logs of a set disagree on 'rankShift:'
+            (MixedReadShiftError) or one carries an unrecognised value.
     """
     f_report = os.path.join(f_output_dir, data.LSM_REPORT_FILE)
     if data.isUsableReport(f_report):
@@ -822,6 +833,8 @@ def ensureLsmioReports(
         return False
     try:
         return regenerateLsmioReports(f_output_dir, f_scale=f_scale) is not None
+    except data.ReadShiftError:
+        raise
     except Exception as err:
         Console.warning(f"Failed to generate report for {f_output_dir}: {err}")
         return False

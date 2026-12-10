@@ -39,6 +39,7 @@ import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from lsmiotool.lib import arms, cli, data, epocppreport, export, log, output, variants
+from lsmiotool.lib.compat import Final
 
 # (stripes, block) combinations recognized across benchmarks
 COMBINATIONS: Tuple[Tuple[int, str], ...] = (
@@ -242,6 +243,10 @@ class CompareNoDataError(CompareError):
     """Empty dataset with no explicit narrowing (exit 1)."""
 
 
+class CompareShiftError(CompareError):
+    """An arm whose reads are shifted for some points and not for others (exit 1)."""
+
+
 class CompareReportError(Exception):
     """Raised by report readers on unreadable reports."""
 
@@ -307,6 +312,8 @@ class ComparePoints(NamedTuple):
     unreadable_rows: int
     bw_metric: Optional[str] = None
     mixed_bw: bool = False
+    # True when the report's read rows are 'read-shifted' (a shifted run's reads)
+    read_shifted: bool = False
 
 
 class CompareArm(NamedTuple):
@@ -427,8 +434,15 @@ class CompareReportReader:
 
     @classmethod
     def readLsmReport(cls, f_path: str) -> ComparePoints:
+        """Read an lsm-report.csv; a 'read-shifted' row is charted as the read metric.
+
+        Raises:
+            CompareReportError: If the report cannot be read.
+            CompareShiftError: If it holds both 'read' and 'read-shifted' rows.
+        """
         f_values: Dict[Tuple[str, str, int, int, str], float] = {}
         f_unreadable_rows = 0
+        f_read_rows: Dict[str, List[str]] = {"read": [], data.READ_SHIFTED_ACCESS: []}
         try:
             with open(f_path, encoding="utf-8", newline="") as f_f:
                 f_reader = csv.reader(f_f, delimiter=",", quotechar="|")
@@ -436,8 +450,11 @@ class CompareReportReader:
                     if not f_row or len(f_row) < 4:
                         continue
                     f_op = f_row[3].strip()
-                    if f_op not in ("write", "read"):
+                    if f_op not in ("write", "read", data.READ_SHIFTED_ACCESS):
                         continue
+                    if f_op != "write":
+                        f_read_rows[f_op].append(",".join(f_row[:3]))
+                        f_op = "read"
                     f_nodes = cls.nodesOf(f_row[0])
                     f_stripes = cls.stripesOf(f_row[1])
                     f_block = cls.blockOf(f_row[2])
@@ -453,10 +470,17 @@ class CompareReportReader:
         except (OSError, UnicodeDecodeError, csv.Error) as f_err:
             raise CompareReportError(f_path, f_err) from f_err
 
+        if f_read_rows["read"] and f_read_rows[data.READ_SHIFTED_ACCESS]:
+            raise CompareShiftError(
+                f"{f_path}: reads are shifted at "
+                f"{'; '.join(f_read_rows[data.READ_SHIFTED_ACCESS])} but not at "
+                f"{'; '.join(f_read_rows['read'])}"
+            )
         return ComparePoints(
             path=f_path,
             values=f_values,
             unreadable_rows=f_unreadable_rows,
+            read_shifted=bool(f_read_rows[data.READ_SHIFTED_ACCESS]),
         )
 
     @classmethod
@@ -711,11 +735,26 @@ CANONICAL_ORDER: Dict[str, int] = {
 
 
 def lsmioBaseLabel(f_entry: str) -> str:
-    """Canonical label for an lsmio backend or -sync arm."""
+    """Canonical label for an lsmio backend or -sync arm.
+
+    Whether its reads were shifted is not read from the name: the arm's lsm-report.csv
+    says so ('read-shifted' rows), and the caller appends '-shifted' (see shiftedLabel).
+    """
     f_legend = CANONICAL_BACKEND_LABELS.get(f_entry)
     if f_legend is not None:
         return f_legend
     f_entry_lower = f_entry.lower()
+    # 'run lsmio backends --shift' archives an arm as outputs-<arm>-shift (e.g.
+    # outputs-adios-sync-shift, outputs-rocksdb-shift-1): that suffix only places the
+    # archive, so the backend is named from what precedes it; an unrecognised name keeps
+    # its full entry
+    f_shift_match = re.search(r"-shift(-\d+)?$", f_entry_lower)
+    if f_shift_match is not None:
+        f_shifted_from = f_entry[: f_shift_match.start()]
+        f_shifted_label = lsmioBaseLabel(f_shifted_from)
+        if f_shifted_label == f_shifted_from:
+            return f_entry
+        return f_shifted_label
     # A -sync arm (e.g. outputs-plugin-sync-1, collision-suffixed) is
     # labelled as its backend, then -sync
     f_sync = re.search(r"-sync(-\d+)?$", f_entry_lower) is not None
@@ -739,8 +778,20 @@ def lsmioBaseLabel(f_entry: str) -> str:
     return f_legend
 
 
+SHIFTED_SUFFIX: Final[str] = "-shifted"
+
+
+def shiftedLabel(f_label: str, f_points: ComparePoints) -> str:
+    """Return f_label, then '-shifted' when the arm's report holds 'read-shifted' rows."""
+    return f_label + SHIFTED_SUFFIX if f_points.read_shifted else f_label
+
+
 def seriesRank(f_label: str) -> int:
-    """Canonical sort rank of an arm label."""
+    """Canonical sort rank of an arm label. A '-shifted' label has the rank of the arm it
+    shifts; the chart sorts equal ranks by label, which puts '<label>-shifted' right after
+    '<label>' and before the next arm."""
+    if f_label.endswith(SHIFTED_SUFFIX):
+        f_label = f_label[: -len(SHIFTED_SUFFIX)]
     return CANONICAL_ORDER.get(f_label, 999)
 
 
@@ -1401,7 +1452,7 @@ class CompareDatasetBuilder:
                         f_pts = self._readReport(f_lsm_report, "lsm")
                         if f_pts is None:
                             continue
-                        f_base_label = lsmioBaseLabel(f_child_name)
+                        f_base_label = shiftedLabel(lsmioBaseLabel(f_child_name), f_pts)
                         f_arm = CompareArm(
                             folder=f_folder,
                             position=f_pos,
@@ -1453,7 +1504,7 @@ class CompareDatasetBuilder:
                             position=f_pos,
                             child=f_res.raw_directory,
                             reading="variants",
-                            base_label=f_res.display_label,
+                            base_label=shiftedLabel(f_res.display_label, f_pts),
                             rank=0,
                             is_baseline=False,
                             base_child=None,
@@ -1481,6 +1532,13 @@ class CompareDatasetBuilder:
                         f_base_pts = self._readReport(f_base_report, "lsm")
                         if f_run_pts is None or f_base_pts is None:
                             continue
+                        # a % change of shifted against unshifted reads means nothing
+                        if f_run_pts.read_shifted != f_base_pts.read_shifted:
+                            raise CompareShiftError(
+                                f"{f_pair.run_dir} and {f_pair.base_dir}: only "
+                                f"{f_pair.run_dir if f_run_pts.read_shifted else f_pair.base_dir}"
+                                " has shifted reads"
+                            )
 
                         f_run_child = os.path.basename(f_pair.run_dir)
                         f_base_child = os.path.basename(f_pair.base_dir)
@@ -1489,7 +1547,7 @@ class CompareDatasetBuilder:
                             position=f_pos,
                             child=f_run_child,
                             reading="variants",
-                            base_label=f_pair.display_label,
+                            base_label=shiftedLabel(f_pair.display_label, f_run_pts),
                             rank=0,
                             is_baseline=False,
                             base_child=f_base_child,

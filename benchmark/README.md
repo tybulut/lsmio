@@ -43,7 +43,11 @@ Benchmark executables share a common CLI foundation based on `CLI11` via `BMBase
 | `-m, --mpi-barrier` | None | `false` | Synchronize ranks via `MPI_Barrier` after the open and after the close of each side, write and read (see [Section 5.1](#51-phase-timeline)). |
 | `-c, --collective-io` | None | `false` | Enable MPI collective I/O operations across ranks. |
 | `-w, --mpi-io-world` | None | `false` | Use global `MPI_COMM_WORLD` for collective I/O rather than host-level rank groupings. |
-| `--per-rank-path` | None | `false` | Gives every MPI world rank its own store path: the `-o`/`-d` path with the suffix `.mpirank<w>` (`<w>` is the world rank). Refused without `-m`, and refused with `-c`. |
+| `--per-rank-path` | None | `false` | Gives every MPI world rank its own store path: the `-o`/`-d` path with the suffix `.mpirank<w>` (`<w>` is the world rank). Refused without `-m`, and refused with `-c`. Needed by `--read-shift`, which wants one store per rank. |
+| `--read-shift` | None | `false` | Each rank reads the data of a peer rank on another node instead of its own (see [Section 6](#6-read-shift)). Needs `-m`, is refused with `-c`, and the executable must support it: `bm_native`, `bm_rocksdb`, `bm_leveldb` and `bm_adios` do, `bm_manager` does not (it refuses the run). |
+| `--read-shift-nodes` | `<n>` | unset | Test seam: pretend the world has `<n>` nodes (rank `r` is on node `r mod n`) when `--read-shift` maps peers. Needs `--read-shift`, `<n>` must be at least 1 and at most the MPI world size. `lsmiotool` never passes it. |
+| `--read-shift-delay` | `<s>` | `60` with `--read-shift` | Seconds to wait between the write side and the read side of every iteration, so the writer node's dirty pages have time to leave its page cache. Fractions are allowed (`0.2`), `0` turns the wait off. Refused without `--read-shift` (even `0`), and refused when negative or non-finite (`nan`, `inf`). The wait is MPI timed and sits outside every timed window (see [Section 5.1](#51-phase-timeline)). |
+| `--global-flush` | None | `false` | Calls `sync()` once per node (the node-local rank 0) between the write side and the read side of every iteration, then a world barrier; without MPI the process calls `sync()` itself. Independent of `--read-shift` and of the durability mode. It makes no durability claim: `sync()` may return before the data reaches storage on some filesystems. It sits outside every timed window. |
 
 ### 2.2 Storage Backend Selection Flags
 
@@ -215,6 +219,8 @@ The values are shared without extra collectives. The offsets of the 13 points fr
 
 Without `-m` no barrier runs, so each rank's origin is its own unsynchronized `afterOpen`: only the spans (and the legacy numbers) compare across ranks then. Without MPI (as in `micro.sh`) nothing is reduced and `MAX` equals `MIN`. LSM engines delete the previous iteration's store when the writer opens, so the open of a write side includes that delete; ADIOS2 truncates instead (inferred, not read from the ADIOS2 sources).
 
+**The gap holds the flush and the delay.** After a write side that succeeded on every rank, and before the read side's opening barrier, an iteration runs `--global-flush` (if given) and then the `--read-shift-delay` wait (with `--read-shift`, if above 0). The delay is a world barrier, a wait until `MPI_Wtime()` has advanced by the delay on every rank (sleeping in steps of at most 50 ms), and another world barrier. Both steps are outside every timed window and fall inside the gap between the write side's `afterDelete` and the read side's `beforeOpen`; nothing in the windows changes. With `--read-shift` at its default delay, a shifted point therefore adds 60 s per iteration to its run time (see the [Tools & Orchestration Guide](../tools/README.md) for the walltime, which `lsmiotool` does not adjust).
+
 The results carry one `Phases:` block per benchmark suite (one per `-l` variation, named with the same prefix as its `Bench-WRITE:` and `Bench-READ:` blocks). The blocks come after all `Bench-READ:` blocks, are printed by the same ranks as the legacy results, and look like this (illustrative values):
 
 ```text
@@ -234,11 +240,34 @@ The `BENCHMARK PARAMETERS:` block gained these lines:
 | Line | Printed | Meaning |
 | :--- | :--- | :--- |
 | `perRankPath` | always | `1` with `--per-rank-path`, else `0`. |
+| `rankShift` | always | `1` with `--read-shift`, else `0`. |
+| `rankShiftNodes` | with `--read-shift` | `shared` (the real node split of the MPI job) or `simulated:<n>` (`--read-shift-nodes`). |
+| `rankShiftDelay` | with `--read-shift` | The `--read-shift-delay` in seconds (`60`, `0.2`, `0`). |
+| `globalFlush` | always | `1` with `--global-flush`, else `0`. |
+| `rankShiftSource` | with `--read-shift` | The world rank whose store the printing rank reads. |
+| `rankShiftSelfRanks` | with `--read-shift` | How many world ranks read their own store (1-node runs, and see [Section 6](#6-read-shift)). |
+| `rankShiftSameHostRanks` | with `--read-shift` | How many world ranks read a store written on a host with the same processor name as theirs (a diagnostic; it is the world size when the nodes are simulated on one host). |
 | `rocksdbVersion` | `bm_rocksdb` | RocksDB `major.minor.patch` the benchmark was compiled against. |
 | `leveldbVersion` | `bm_leveldb` | LevelDB `major.minor` (its header has no patch level). |
 
 ---
 
-## 8. Reading arm names
+## 6. Read shift
+
+Without `--read-shift`, every rank reads back the store it wrote, so a read can be served from the page cache of the node that wrote it. With `--read-shift` each rank reads the data of a peer on another node.
+
+- **The rule.** Ranks are grouped by node (the real node split, or `--read-shift-nodes`). A rank's node-local index is its position among the ranks of its node, in world-rank order. The ranks that share a node-local index form a ring ordered by node id; a rank reads the store written by its successor in that ring, the rank with the same node-local index on the next node, and the last node wraps to the first. Which rank reads which store does not depend on how the launcher placed ranks, only on the node ids.
+- **Own-store reads.** A node-local index held by one node only reads its own store. With one node, every rank does, and `rankShiftSelfRanks` equals the world size. With unequal numbers of ranks per node, the extra ranks on the fullest node read their own store too, even where a mapping with no own-store read might exist; the header counts them in `rankShiftSelfRanks`. Check that line before calling an arm a cross-node read.
+- **One store per rank.** `--read-shift` needs `--per-rank-path` (or any other way to give each rank a distinct store). Before the first iteration the ranks exchange store paths and processor names over MPI, and every rank refuses with exit status 1 when two ranks have the same store path, when the executable does not support the shift, or when `--read-shift-nodes` exceeds the world size.
+- **What a reader reads.** The key order of a reader is the key order of its source writer, so a reader looks up exactly what its source wrote. The write and read sides are ordered by barriers: every rank finishes `writeCleanup()` and passes the write-to-read barrier before any rank opens a store to read, and finishes `readCleanup()` and passes the end-of-iteration barrier before any rank starts the next iteration's `writePrepare()`.
+- **Directory side effects.** RocksDB readers open read-only (`--lsmio-read-only`, on by default) and write nothing into the peer's directory. LevelDB has no read-only open, so its reader may write bookkeeping files into the peer's directory; each store has exactly one reader per iteration, so no reader changes what another reader sees.
+- **Lustre.** A shifted read on Lustre may include the writer node's write-back of buffered dirty pages. `--read-shift-delay` (default 60 s) gives the dirty pages time to leave the writer's cache before the read side starts, and `--global-flush` asks each node to `sync()` first; neither is a guarantee (`sync()` may return before the data reaches storage on some filesystems), and both are recorded in the header (`rankShiftDelay`, `globalFlush`) and in `lsm-phase-report.csv`.
+- **Run time.** The delay costs 60 s per iteration of every shifted run by default (for example 10 iterations and 4 combinations add 2400 s to a shifted point). `lsmiotool` does not change its walltime for it.
+- **`bm_manager`** does not support the shift and refuses the run.
+
+---
+
+## 7. Reading arm names
 
 - A `-sync` arm of `lsmiotool run lsmio backends` (`rocksdb-sync`, `leveldb-sync`, `native-sync`, `adios-sync`, `plugin-sync`) runs its benchmark with `--lsmio-always-flush`. It is not `-e/--sync`, and it has nothing to do with `fsync`: it disables write batching so each record is accessible at once.
+- With `--shift`, `lsmiotool run lsmio backends` runs every arm with the `shift` variant and archives it as `outputs-<arm>-shift` (e.g. `outputs-native-shift`, `outputs-rocksdb-shift`), so the arm names read as the unshifted arm plus `-shift`. A 1-node point reads its own store (`rankShiftSelfRanks` equals the world size), so it doubles as a check against the unshifted arm. The 60 s `--read-shift-delay` per iteration is not in the walltime.
