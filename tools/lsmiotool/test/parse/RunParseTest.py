@@ -1862,7 +1862,10 @@ class RunParseTest(unittest.TestCase):
         for f_idx, f_combo in enumerate(f_combos):
             self._writePhaseLog(
                 os.path.join(f_pt.pointDir, "logs", f_combo.name, "rank_0.log"),
-                rankLogLines([sampleSuite(f_bytes=(100 + f_idx) * ONE_MIB)]),
+                rankLogLines(
+                    [sampleSuite(f_bytes=(100 + f_idx) * ONE_MIB)],
+                    f_header=[" mpi-barrier: 1", " durability: engine"],
+                ),
             )
         f_extracted = extractRun(f_resolved)
 
@@ -1903,7 +1906,7 @@ class RunParseTest(unittest.TestCase):
                 self.assertEqual(f_row["prefix"], PREFIX)
                 self.assertEqual(f_row["bytes"], str((100 + f_idx) * ONE_MIB))
                 self.assertEqual(f_row["legacy_check"], "ok")
-                self.assertNotIn("durability", f_row)
+                self.assertEqual(f_row["durability"], "engine")
                 self.assertEqual(
                     f_row["source_log"],
                     os.path.relpath(

@@ -442,7 +442,8 @@ class ArchiveRunMarkerTest(unittest.TestCase):
         self.assertEqual(f_doc["run_id"], "C")
         self.assertEqual(f_doc["points"], ["p-C"])
         self.assertEqual(
-            [f_e["run_id"] for f_e in f_doc["other_runs"]], ["A", "B"]  # type: ignore[index]
+            [f_e["run_id"] for f_e in f_doc["other_runs"]],
+            ["A", "B"],  # type: ignore[index]
         )
         self.assertEqual(f_doc["other_runs"][0]["points"], ["p-A"])  # type: ignore[index]
         self.assertEqual(f_doc["other_runs"][0]["run_root"], "/r/A")  # type: ignore[index]
@@ -474,7 +475,8 @@ class ArchiveRunMarkerTest(unittest.TestCase):
         self.assertEqual(ArchiveEngine.archivedPoints(self.m_dest, "A"), ["p"])
         ArchiveEngine.writeRunMarker(self.m_dir, "B", "/r/B", ["q"])
         self.assertEqual(
-            [f_e["run_id"] for f_e in self._marker()["other_runs"]], ["A"]  # type: ignore[index]
+            [f_e["run_id"] for f_e in self._marker()["other_runs"]],
+            ["A"],  # type: ignore[index]
         )
         # A top level without a string run_id and a non-dict marker are dropped
         self._write({"run_id": 5, "points": ["p"]})
@@ -842,6 +844,9 @@ class ArchiveCommandTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ArchiveCliParseError, "is a backends arm"):
             parseArchiveArguments(["lsmio", "variants", "--setup", "ADIOS-SYNC"])
+        # and so does the ROCKSDB-PC arm's setup
+        with self.assertRaisesRegex(ArchiveCliParseError, "is a backends arm"):
+            parseArchiveArguments(["lsmio", "variants", "--setup", "ROCKSDB-PC"])
 
     def testRunRootWithRemovedSetupIsRefused(self) -> None:
         """A run made before the '-M' setups were removed is not archived as 'native-m'."""
