@@ -45,7 +45,7 @@ lsm-report.json (INV-22), and it writes nothing when no log holds a phase row (I
 import csv
 import os
 import re
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from lsmiotool.lib.data import readBmtoolLines
 from lsmiotool.lib.log import Console
@@ -344,19 +344,14 @@ def _legacyInterval(f_bw: float, f_mib: float) -> Tuple[float, float]:
     return (f_lo, (f_mib + _LEGACY_HALF_STEP) * 10**6 / (f_bw - _LEGACY_HALF_STEP))
 
 
-def _lsmioWindow(f_record: PhaseRecord) -> int:
-    """Return the legacy window of an lsmio record: after_close max - after_open max."""
+def _legacyWindow(f_record: PhaseRecord) -> int:
+    """Return the legacy window of a record: after_close max - after_open max.
+
+    Under barriers it is what the 'iwrite,'/'iread,' rows time, in lsmio's benchmarks and in
+    EPOC++ alike: from the exit of the barrier after the open to the exit of the one after the
+    close.
+    """
     return f_record.max_us[_AFTER_CLOSE] - f_record.max_us[_AFTER_OPEN]
-
-
-def _epocppRunWindow(f_record: PhaseRecord) -> int:
-    """Return the run window: after_close max - before_open min (EPOC++ with '-m')."""
-    return f_record.max_us[_AFTER_CLOSE] - f_record.min_us[_BEFORE_OPEN]
-
-
-def _epocppRunDoneWindow(f_record: PhaseRecord) -> int:
-    """Return the run_done window: the longest rank's before-open to close-done span."""
-    return f_record.span_us[_RUN_SPAN]
 
 
 def _legacyChecks(
@@ -365,12 +360,10 @@ def _legacyChecks(
     f_side: str,
     f_records: Sequence[PhaseRecord],
     f_barriers: bool,
-    f_window: Callable[[PhaseRecord], int],
 ) -> List[Tuple[str, str]]:
     """Return (legacy_row_us, legacy_check) per record, which are in iteration order.
 
-    f_barriers says whether the check applies; f_window gives the window of a record that the
-    'iwrite,'/'iread,' rows time.
+    f_barriers says whether the check applies; the window compared is _legacyWindow.
     """
     if not f_barriers:
         return [("", "n/a") for _ in f_records]
@@ -383,7 +376,7 @@ def _legacyChecks(
             f_results.append(("", "n/a"))
             continue
         f_row_us = f_row.mib * 10**6 / f_row.bw
-        f_legacy_us = f_window(f_record)
+        f_legacy_us = _legacyWindow(f_record)
         f_lo, f_hi = _legacyInterval(f_row.bw, f_row.mib)
         f_inside = f_lo - _LEGACY_SLACK_US <= f_legacy_us <= f_hi + _LEGACY_SLACK_US
         f_status = "ok" if f_inside else "mismatch"
@@ -395,12 +388,11 @@ def _logRows(
     f_parsed: ParsedLog,
     f_columns: Dict[str, str],
     f_barriers: bool,
-    f_window: Callable[[PhaseRecord], int],
 ) -> List[Dict[str, str]]:
     """Return the report rows of a source log: blocks in log order, iterations, write first.
 
-    f_columns holds the values every row carries besides its record's; f_barriers and f_window
-    are the legacy cross-check's inputs (see _legacyChecks).
+    f_columns holds the values every row carries besides its record's; f_barriers is the
+    legacy cross-check's input (see _legacyChecks).
     """
     f_rows: List[Dict[str, str]] = []
     for f_prefix in f_parsed.m_blocks:
@@ -416,9 +408,7 @@ def _logRows(
             for f_side in _SIDES
             for f_record, f_check in zip(
                 f_sorted[f_side],
-                _legacyChecks(
-                    f_parsed, f_prefix, f_side, f_sorted[f_side], f_barriers, f_window
-                ),
+                _legacyChecks(f_parsed, f_prefix, f_side, f_sorted[f_side], f_barriers),
             )
         }
         for f_key in sorted(f_by_key, key=_recordOrder):
@@ -520,7 +510,7 @@ def phaseRowsForSet(
         "source_log": f_source[0],
     }
     f_barriers = f_headers.get("mpi-barrier") == "1" or f_parsed_source.m_mpi_disabled
-    f_rows = _logRows(f_parsed_source, f_columns, f_barriers, _lsmioWindow)
+    f_rows = _logRows(f_parsed_source, f_columns, f_barriers)
     if any(f_row["legacy_check"] == "mismatch" for f_row in f_rows):
         Console.warning(
             f"Legacy window of {f_source[0]} disagrees with its iwrite/iread rows"
@@ -534,27 +524,22 @@ def epocppPhaseRows(
 ) -> List[Dict[str, str]]:
     """Return the phase rows of one EPOC++ run log; f_columns gives nodes, stripe, block, repeat.
 
-    The legacy cross-check compares the window EPOC++'s own 'iwrite,'/'iread,' rows time: run
-    under '-m' (every rank leaves the closing barrier together), run_done without it (each rank
-    times its own span and the longest counts), and no check when the log has no
-    'Synchronisation:' line. A log without a phase record gives no rows.
+    EPOC++ times its 'iwrite,'/'iread,' rows as lsmio's benchmarks do, so the legacy
+    cross-check is theirs: the legacy window under '-m' (the 'Synchronisation:' line starts
+    with '-m'), and no check without it or when the log has no 'Synchronisation:' line, as
+    each rank then times its own window from its own open. A log without a phase record gives
+    no rows.
     """
     f_parsed = parseRankLog(f_lines, f_source_log)
     if not f_parsed.hasRecords():
         return []
-    f_synchronised = f_parsed.m_synchronised
-    if f_synchronised is None:
-        f_window_name, f_window = "", _epocppRunDoneWindow
-    elif f_synchronised:
-        f_window_name, f_window = "run", _epocppRunWindow
-    else:
-        f_window_name, f_window = "run_done", _epocppRunDoneWindow
+    f_barriers = f_parsed.m_synchronised is True
     f_row_columns = {
         **f_columns,
-        "legacy_window": f_window_name,
+        "legacy_window": "legacy" if f_barriers else "",
         "source_log": f_source_log,
     }
-    f_rows = _logRows(f_parsed, f_row_columns, f_synchronised is not None, f_window)
+    f_rows = _logRows(f_parsed, f_row_columns, f_barriers)
     if any(f_row["legacy_check"] == "mismatch" for f_row in f_rows):
         Console.warning(
             f"Legacy window of {f_source_log} disagrees with its iwrite/iread rows"
