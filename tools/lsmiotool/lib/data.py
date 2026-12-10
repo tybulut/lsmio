@@ -689,11 +689,34 @@ def bmtoolReportRows(f_rel_path: str, f_agg_lines: Sequence[str]) -> List[str]:
     return f_rows
 
 
+class ReadShiftError(ValueError):
+    """Raised when a rank log's 'rankShift:' value is neither shifted nor unshifted."""
+
+
+class MixedReadShiftError(ReadShiftError):
+    """Raised when the rank logs of one aggregate disagree on 'rankShift:'."""
+
+
+# 'rankShift:' values (bm_base prints a bool: 0 or 1); a log without the line is unshifted
+_UNSHIFTED_VALUES: Final[Tuple[str, ...]] = ("", "0", "false")
+_SHIFTED_VALUES: Final[Tuple[str, ...]] = ("1", "true")
+
+
+# The access a shifted run's read row carries in agg-*-report.csv and lsm-report.csv
+READ_SHIFTED_ACCESS: Final[str] = "read-shifted"
+
+
 class LsmioBmtoolAggregate(DebuggableObject):
     """Cross-rank aggregate of one (nodes, stripe count, block size) combination.
 
     Feed every rank log in shell-glob order with addFile()/addLines(); aggLines()
     then returns the three lines bmtool writes to agg-<rf>-<bs>-report.csv.
+
+    A rank log of a shifted run (bm_base's ' rankShift:' header line is '1' or 'true')
+    reads another rank's store, so the read row of a set whose logs are all shifted
+    carries the access 'read-shifted' instead of 'read'. '0', 'false', an empty value or
+    no such line (older builds) is unshifted; any other value raises ReadShiftError. Logs
+    that disagree raise MixedReadShiftError: one row cannot be both.
     """
 
     ACCESSES: Final[Tuple[str, ...]] = ("write", "read")
@@ -704,6 +727,8 @@ class LsmioBmtoolAggregate(DebuggableObject):
     m_sums: Dict[str, List[float]]
     m_iter_text: Dict[str, str]
     m_iter_value: Dict[str, float]
+    m_shifted_logs: List[str]
+    m_unshifted_logs: List[str]
 
     def __init__(self) -> None:
         super().__init__()
@@ -713,6 +738,8 @@ class LsmioBmtoolAggregate(DebuggableObject):
         self.m_sums = {f_acc: [0.0] * 5 for f_acc in self.ACCESSES}
         self.m_iter_text = {f_acc: "0" for f_acc in self.ACCESSES}
         self.m_iter_value = {f_acc: 0.0 for f_acc in self.ACCESSES}
+        self.m_shifted_logs = []
+        self.m_unshifted_logs = []
 
     @property
     def file_count(self) -> int:
@@ -734,8 +761,14 @@ class LsmioBmtoolAggregate(DebuggableObject):
         """Max iteration column (column 7) text for f_access."""
         return self.m_iter_text[f_access]
 
-    def addLines(self, f_lines: Sequence[str]) -> None:
-        """Aggregate the lines of one rank log."""
+    def addLines(self, f_lines: Sequence[str], f_source: str = "") -> None:
+        """Aggregate the lines of one rank log; f_source names it in a shift error.
+
+        A log without lines (an unreadable file) adds nothing to the shift state.
+
+        Raises:
+            ReadShiftError: If the log's 'rankShift:' value is unrecognised.
+        """
         if self.m_file_count == 0:
             # bmtool takes the header from the first file in glob order only
             self.m_header = next(
@@ -746,6 +779,26 @@ class LsmioBmtoolAggregate(DebuggableObject):
             for f_access in self.ACCESSES:
                 if f_line.startswith(f_access + ","):
                     self._accumulate(f_access, f_line)
+        if f_lines:
+            f_name = f_source or f"log {self.m_file_count}"
+            f_shift = self._rankShift(f_lines)
+            if f_shift in _UNSHIFTED_VALUES:
+                self.m_unshifted_logs.append(f_name)
+            elif f_shift in _SHIFTED_VALUES:
+                self.m_shifted_logs.append(f_name)
+            else:
+                raise ReadShiftError(
+                    f"{f_name}: unrecognised rankShift value '{f_shift}'"
+                )
+
+    @staticmethod
+    def _rankShift(f_lines: Sequence[str]) -> str:
+        """Value of the first ' rankShift:' line, '' when the log has none."""
+        for f_line in f_lines:
+            f_key, f_sep, f_value = f_line.strip().partition(":")
+            if f_sep and f_key == "rankShift":
+                return f_value.strip()
+        return ""
 
     def addFile(self, f_path: str) -> bool:
         """Aggregate one rank log file; an unreadable file is skipped with a warning."""
@@ -755,8 +808,29 @@ class LsmioBmtoolAggregate(DebuggableObject):
             Console.warning(f"Skipping unreadable rank log '{f_path}': {f_err}")
             self.addLines([])
             return False
-        self.addLines(f_lines)
+        self.addLines(f_lines, f_path)
         return True
+
+    @property
+    def shifted(self) -> bool:
+        """True when every rank log read so far is of a shifted run.
+
+        Raises:
+            MixedReadShiftError: If some logs are shifted and others are not.
+        """
+        if self.m_shifted_logs and self.m_unshifted_logs:
+            raise MixedReadShiftError(
+                "rank logs disagree on rankShift: shifted "
+                f"{', '.join(self.m_shifted_logs)}; unshifted "
+                f"{', '.join(self.m_unshifted_logs)}"
+            )
+        return bool(self.m_shifted_logs)
+
+    def accessLabel(self, f_access: str) -> str:
+        """Return the access a row carries: 'read-shifted' for a shifted set's read row."""
+        if f_access == "read" and self.shifted:
+            return READ_SHIFTED_ACCESS
+        return f_access
 
     def _accumulate(self, f_access: str, f_line: str) -> None:
         f_fields = f_line.split(",")
@@ -778,13 +852,21 @@ class LsmioBmtoolAggregate(DebuggableObject):
             self.m_iter_value[f_access] = awkToNumber(f_iter)
 
     def row(self, f_access: str) -> str:
-        """Return the aggregated '<access>,sumMX,sumMN,sumME,sumMB,sumIO,it' line."""
+        """Return the aggregated '<access>,sumMX,sumMN,sumME,sumMB,sumIO,it' line.
+
+        The access is accessLabel(f_access): 'read-shifted' for a shifted set's read row.
+
+        Raises:
+            MixedReadShiftError: If the rank logs disagree on 'rankShift:'.
+        """
         if self.m_line_counts[f_access] == 0:
             # awk prints never-assigned sums as empty strings
             f_vals = [""] * 5
         else:
             f_vals = [formatAwkNumber(f_v) for f_v in self.m_sums[f_access]]
-        return ",".join([f_access] + f_vals + [self.m_iter_text[f_access]])
+        return ",".join(
+            [self.accessLabel(f_access)] + f_vals + [self.m_iter_text[f_access]]
+        )
 
     def aggLines(self) -> List[str]:
         """Return [header, write row, read row] as bmtool writes them to the agg file."""

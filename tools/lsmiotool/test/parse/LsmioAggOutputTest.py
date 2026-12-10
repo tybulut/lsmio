@@ -37,7 +37,7 @@ import unittest
 from typing import Dict, List, Sequence
 from unittest.mock import patch
 
-from lsmiotool.lib import debuggable, log, output
+from lsmiotool.lib import data, debuggable, log, output
 from lsmiotool.lib.phasereport import LSM_PHASE_REPORT_FILE, PHASE_REPORT_COLUMNS
 from lsmiotool.test.fixtures.ArchiveLayoutFixtures import readTree, writeBmtoolLayout
 from lsmiotool.test.fixtures.MockLogGenerator import MockLogGenerator
@@ -208,6 +208,8 @@ class LsmioAggOutputTest(unittest.TestCase):
         Stripe 4: rank 0 prints (source), rank 1 prints the same records, rank 2 prints
         other records, rank 3 has the header lines but no phase row, ranks 4-7 are old-format
         logs. Stripe 16: rank 0 prints 200 MiB records; the others are old-format logs.
+        The old-format logs of both sets get ' rankShift: 1' too, so each set is shifted
+        throughout (a set whose logs disagree is refused).
         """
         writeBmtoolLayout(f_root, ["8"], f_date=LAYOUT_DATE)
         for f_stripe, f_ranks in (("4", range(4)), ("16", range(1))):
@@ -222,6 +224,8 @@ class LsmioAggOutputTest(unittest.TestCase):
                     f_text = phasedLog(f_plain, f_bytes * ONE_MIB)
                 with open(f_path, "w", encoding="utf-8") as f_f:
                     f_f.write(f_text)
+        self._prependToLogs(f_root, range(4, 8), " rankShift: 1")
+        self._prependToLogs(f_root, range(1, 8), " rankShift: 1", "16")
 
     def _generate(self, f_root: str, f_out_dir: str = "") -> List[str]:
         """Run generateReports with baseline scale; return the phase report's warnings."""
@@ -301,13 +305,110 @@ class LsmioAggOutputTest(unittest.TestCase):
                 f_set[0]["full_mibs"], "128.87" if f_stripe == "16" else "64.43"
             )
 
-        # INV-22: the agg and master reports equal those of the tree without phase rows
+        # INV-22: the agg and master reports equal those of the tree without phase rows,
+        # but for the shifted sets' read access (their logs say rankShift: 1)
         f_phased_tree = readTree(f_phased)
-        self.assertEqual(f_phased_tree, readTree(f_plain))
+        f_expected = readTree(f_plain)
+        for f_stripe in ("4", "16"):
+            f_agg = os.path.join("8", f"agg-{f_stripe}-1M-report.csv")
+            self.assertIn(f_agg, f_phased_tree)
+            self.assertEqual(f_expected[f_agg].count(b"\nread,"), 1)
+            f_expected[f_agg] = f_expected[f_agg].replace(
+                b"\nread,", b"\nread-shifted,"
+            )
+            f_row = f"\n8,{f_stripe},1M,read,".encode()
+            self.assertEqual(f_expected["lsm-report.csv"].count(f_row), 1)
+            f_expected["lsm-report.csv"] = f_expected["lsm-report.csv"].replace(
+                f_row, f_row.replace(b",read,", b",read-shifted,")
+            )
+        self.assertEqual(f_phased_tree, f_expected)
         self.assertIn("lsm-report.csv", f_phased_tree)
-        self.assertIn(os.path.join("8", "agg-4-1M-report.csv"), f_phased_tree)
-        self.assertIn(os.path.join("8", "agg-16-1M-report.csv"), f_phased_tree)
         self.assertFalse(os.path.exists(os.path.join(f_plain, LSM_PHASE_REPORT_FILE)))
+
+    def _prependToLogs(
+        self, f_root: str, f_ranks: Sequence[int], f_line: str, f_stripe: str = "4"
+    ) -> None:
+        """Prepend f_line to the f_stripe, block 1M rank logs of f_ranks."""
+        for f_rank in f_ranks:
+            f_path = rankLogPath(f_root, f_stripe, "1M", f_rank)
+            with open(f_path, "r", encoding="utf-8") as f_f:
+                f_text = f_f.read()
+            with open(f_path, "w", encoding="utf-8") as f_f:
+                f_f.write(f_line + "\n" + f_text)
+
+    def testShiftedRankLogsGiveReadShiftedRows(self) -> None:
+        """All logs of a set shifted: its read row is read-shifted; the folder name plays no part."""
+        f_shifted = os.path.join(self.m_temp_dir.name, "outputs-native")
+        f_plain = os.path.join(self.m_temp_dir.name, "outputs-native-shift")
+        writeBmtoolLayout(f_shifted, ["8"], f_date=LAYOUT_DATE)
+        writeBmtoolLayout(f_plain, ["8"], f_date=LAYOUT_DATE)
+        self._prependToLogs(f_shifted, range(8), " rankShift: 1")
+        # rankShift 0 and an empty value are unshifted
+        self._prependToLogs(f_plain, range(4), " rankShift: 0")
+        self._prependToLogs(f_plain, range(4, 6), " rankShift:")
+        self._generate(f_shifted)
+        self._generate(f_plain)
+
+        f_agg = os.path.join("8", "agg-4-1M-report.csv")
+        f_shifted_tree = {f_k: f_v.decode() for f_k, f_v in readTree(f_shifted).items()}
+        f_plain_tree = {f_k: f_v.decode() for f_k, f_v in readTree(f_plain).items()}
+        # the shifted set differs only in the read row's access
+        self.assertIn("\nread-shifted,", f_shifted_tree[f_agg])
+        self.assertEqual(
+            f_shifted_tree[f_agg],
+            f_plain_tree[f_agg].replace("\nread,", "\nread-shifted,"),
+        )
+        f_rows = [
+            f_l.split(",") for f_l in f_shifted_tree["lsm-report.csv"].splitlines()
+        ]
+        f_four = [f_r[3] for f_r in f_rows if f_r[:3] == ["8", "4", "1M"]]
+        self.assertEqual(f_four, ["write", "read-shifted"])
+        # the other combinations' logs carry no rankShift line, so they stay unshifted
+        f_other = {f_r[3] for f_r in f_rows if f_r[:3] != ["8", "4", "1M"]}
+        self.assertEqual(f_other, {"write", "read"})
+        self.assertNotIn("read-shifted", f_plain_tree["lsm-report.csv"])
+
+        # an unreadable log (no lines) neither shifts nor unshifts the set
+        f_agg_obj = data.LsmioBmtoolAggregate()
+        f_agg_obj.addLines([" rankShift: 1", "read,1,1,1,1,1,1"], "a")
+        f_agg_obj.addLines([])
+        self.assertTrue(f_agg_obj.shifted)
+        self.assertEqual(f_agg_obj.row("read"), "read-shifted,1,1,1,1,1,1")
+        self.assertEqual(f_agg_obj.fileCount, 2)
+
+        # 'true'/'false' are read as bm_base's bool; any other value is refused
+        for f_value, f_shifted in (("true", True), ("false", False)):
+            with self.subTest(value=f_value):
+                f_one = data.LsmioBmtoolAggregate()
+                f_one.addLines([f" rankShift: {f_value}"], "a")
+                self.assertEqual(f_one.shifted, f_shifted)
+        for f_value in ("2", "yes", "-1"):
+            with self.subTest(value=f_value):
+                with self.assertRaises(data.ReadShiftError) as f_ctx:
+                    data.LsmioBmtoolAggregate().addLines(
+                        [f" rankShift: {f_value}"], "a"
+                    )
+                self.assertNotIsInstance(f_ctx.exception, data.MixedReadShiftError)
+                self.assertEqual(
+                    str(f_ctx.exception), f"a: unrecognised rankShift value '{f_value}'"
+                )
+
+    def testMixedShiftRankLogsAreRefused(self) -> None:
+        """Logs of one set that disagree on rankShift raise, naming the agg file and the logs."""
+        f_root = os.path.join(self.m_temp_dir.name, "mixed")
+        writeBmtoolLayout(f_root, ["8"], f_date=LAYOUT_DATE)
+        self._prependToLogs(f_root, [0], " rankShift: 1")
+        with self.assertRaises(data.MixedReadShiftError) as f_ctx:
+            output.LsmioAggOutput(f_root, f_scale="baseline").generateReports()
+        f_msg = str(f_ctx.exception)
+        self.assertTrue(f_msg.startswith(os.path.join("8", "agg-4-1M-report.csv")))
+        self.assertIn(os.path.basename(rankLogPath(f_root, "4", "1M", 0)), f_msg)
+        self.assertIn(os.path.basename(rankLogPath(f_root, "4", "1M", 1)), f_msg)
+        # nothing is written, not even the agg files of the sets aggregated before it
+        self.assertEqual(readTree(f_root), {})
+        # ensureLsmioReports refuses it too, instead of logging and returning False
+        with self.assertRaises(data.MixedReadShiftError):
+            output.ensureLsmioReports(f_root, f_scale="baseline")
 
     def testNoPhaseReportWithoutPhaseRows(self) -> None:
         """Old logs only give no lsm-phase-report.csv (INV-23); an earlier file stays (NB23)."""

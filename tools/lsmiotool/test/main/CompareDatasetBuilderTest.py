@@ -32,6 +32,7 @@
 
 import colorsys
 import csv
+import glob
 import math
 import os
 import tempfile
@@ -39,7 +40,7 @@ import unittest
 from typing import Any, Sequence
 from unittest.mock import patch
 
-from lsmiotool.lib import cli, epocppreport, output
+from lsmiotool.lib import cli, epocppreport, main, output
 from lsmiotool.lib.compare import (
     COMBINATIONS,
     CompareDatasetBuilder,
@@ -48,12 +49,14 @@ from lsmiotool.lib.compare import (
     CompareNoDataError,
     CompareReportReader,
     CompareSelectionError,
+    CompareShiftError,
     baselineGrey,
     ensureEpocppReports,
     lsmioBaseLabel,
     paletteColour,
     seriesRank,
 )
+from lsmiotool.test.fixtures.ArchiveLayoutFixtures import writeBmtoolLayout
 
 
 class CompareDatasetBuilderTest(unittest.TestCase):
@@ -476,23 +479,25 @@ class CompareDatasetBuilderTest(unittest.TestCase):
         self.assertEqual(lsmioBaseLabel("outputs-weird"), "outputs-weird")
 
         self.assertEqual(seriesRank("adios2-sync"), 1)
-        # a shifted arm stacks -shift on the label of the arm it shifts, collision-suffixed
-        # or not, and never collapses to the bare backend
+        # a --shift archive's name (outputs-<arm>-shift) names the arm it shifts, collision-
+        # suffixed or not; the name never makes the label shifted (the report does)
         for f_entry, f_label in (
-            ("outputs-adios-shift", "adios2-shift"),
-            ("outputs-native-shift", "native-shift"),
-            ("outputs-plugin-shift-2", "plugin-shift"),
-            ("outputs-rocksdb-shift", "rocksdb-shift"),
-            ("outputs-adios-sync-shift", "adios2-sync-shift"),
-            ("outputs-leveldb-sync-shift", "leveldb-sync-shift"),
-            ("my-leveldb-run-shift", "leveldb-shift"),
+            ("outputs-adios-shift", "adios2"),
+            ("outputs-native-shift", "native"),
+            ("outputs-plugin-shift-2", "plugin"),
+            ("outputs-rocksdb-shift", "rocksdb"),
+            ("outputs-adios-sync-shift", "adios2-sync"),
+            ("outputs-leveldb-sync-shift", "leveldb-sync"),
+            ("my-leveldb-run-shift", "leveldb"),
             ("outputs-weird-shift", "outputs-weird-shift"),
         ):
             with self.subTest(entry=f_entry):
                 self.assertEqual(lsmioBaseLabel(f_entry), f_label)
-        # its rank is that of the arm it shifts (the chart sorts ties by label)
-        self.assertEqual(seriesRank("adios2-shift"), seriesRank("adios2"))
-        self.assertEqual(seriesRank("x-shift"), 999)
+        # a -shifted label has the rank of the arm it shifts (the chart sorts ties by label)
+        self.assertEqual(seriesRank("adios2-shifted"), seriesRank("adios2"))
+        self.assertEqual(seriesRank("x-shifted"), 999)
+        # the old folder-derived suffix is not a shifted label
+        self.assertEqual(seriesRank("adios2-shift"), 999)
         self.assertEqual(seriesRank("ior-collective"), 11)
         self.assertEqual(seriesRank("epocpp-posix-bw"), 25)
         self.assertEqual(seriesRank("x"), 999)
@@ -2223,6 +2228,121 @@ class CompareDatasetBuilderTest(unittest.TestCase):
             self.assertIn("Nothing to chart for compare variants", str(ctx.exception))
             self.assertIn("no arm with a report", str(ctx.exception))
 
+    def testShiftedLabelComesFromTheReportNotTheFolder(self) -> None:
+        f_dir = os.path.join(self.m_base_path, "shift_from_report")
+        # a folder named -shift whose report has plain reads is not shifted
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-native-shift"),
+            [
+                (1, 4, "1M", "write", 100.0, 90.0, 95.0, 10.0),
+                (1, 4, "1M", "read", 60.0, 50.0, 55.0, 10.0),
+            ],
+        )
+        # a folder with a plain name whose report has read-shifted rows is shifted
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-rocksdb"),
+            [
+                (1, 4, "1M", "write", 200.0, 190.0, 195.0, 10.0),
+                (1, 4, "1M", "read-shifted", 80.0, 70.0, 75.0, 10.0),
+            ],
+        )
+        ds = CompareDatasetBuilder(self._request("lsmio", [f_dir])).build()
+        f_fig = ds.pngs[0].figure
+        self.assertEqual([s.label for s in f_fig.series], ["native", "rocksdb-shifted"])
+        f_panels = {f_p.title.split(",")[0]: f_p for f_p in f_fig.grid[0]}
+        # the read-shifted value is charted in the read panel; the series' write is kept
+        self.assertEqual(dict(f_panels["Read"].values), {0: (60.0,), 1: (80.0,)})
+        self.assertEqual(dict(f_panels["Write"].values), {0: (100.0,), 1: (200.0,)})
+
+    def testReportMixingShiftedAndPlainReadsIsRefused(self) -> None:
+        f_dir = os.path.join(self.m_base_path, "shift_mixed")
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-native"),
+            [
+                (1, 4, "1M", "read-shifted", 80.0, 70.0, 75.0, 10.0),
+                (2, 4, "1M", "read", 60.0, 50.0, 55.0, 10.0),
+            ],
+        )
+        with self.assertRaises(CompareShiftError) as ctx:
+            CompareDatasetBuilder(self._request("lsmio", [f_dir])).build()
+        self.assertIn("shifted at 1,4,1M but not at 2,4,1M", str(ctx.exception))
+
+    def testShiftRefusalsExitCompareWith1(self) -> None:
+        """Both shift refusals reach 'compare' as exit 1, naming the cause; no PNG dir."""
+        f_out = os.path.join(self.m_base_path, "png_out")
+        # a report mixing read and read-shifted rows (CompareShiftError)
+        f_mixed = os.path.join(self.m_base_path, "exit_mixed_report")
+        self._lsmReport(
+            os.path.join(f_mixed, "outputs-native"),
+            [
+                (1, 4, "1M", "read", 60.0, 50.0, 55.0, 10.0),
+                (4, 4, "1M", "read-shifted", 80.0, 70.0, 75.0, 10.0),
+            ],
+        )
+        # rank logs of one set that disagree on rankShift (data.MixedReadShiftError)
+        f_logs = os.path.join(self.m_base_path, "exit_mixed_logs")
+        f_arm = os.path.join(f_logs, "outputs-native")
+        writeBmtoolLayout(f_arm, ["8"], f_date="2026-10-07")
+        f_log = min(glob.glob(os.path.join(f_arm, "8", "*", "out-*-4-1M-*")))
+        with open(f_log, "r", encoding="utf-8") as f_f:
+            f_text = f_f.read()
+        with open(f_log, "w", encoding="utf-8") as f_f:
+            f_f.write(" rankShift: 1\n" + f_text)
+
+        for f_dir, f_needles in (
+            (f_mixed, ["reads are shifted at 4,4,1M"]),
+            (f_logs, ["rank logs disagree on rankShift", os.path.basename(f_log)]),
+        ):
+            with self.subTest(folder=os.path.basename(f_dir)):
+                f_req = self._request("lsmio", [f_dir], f_output_dir=f_out)
+                with patch("lsmiotool.lib.log.Console.error") as f_err:
+                    self.assertEqual(main.CompareMain(f_request=f_req).run(), 1)
+                f_err.assert_called_once()
+                for f_needle in f_needles:
+                    self.assertIn(f_needle, f_err.call_args[0][0])
+                self.assertFalse(os.path.exists(f_out))
+        self.assertFalse(os.path.exists(os.path.join(f_arm, "lsm-report.csv")))
+
+    def testShiftedVariantIsLabelledFromItsReport(self) -> None:
+        f_dir = os.path.join(self.m_base_path, "shift_variant")
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-native-shift"),
+            [(1, 4, "1M", "read-shifted", 80.0, 70.0, 75.0, 10.0)],
+        )
+        self._lsmReport(
+            os.path.join(f_dir, "outputs-native-wal"),
+            [(1, 4, "1M", "read", 60.0, 50.0, 55.0, 10.0)],
+        )
+        f_load = CompareDatasetBuilder(self._request("variants", [f_dir])).load()
+        self.assertEqual(
+            sorted(f_a.base_label for f_a in f_load.arms), ["shift-shifted", "wal"]
+        )
+
+        # a :run/:base pair: both shifted is labelled shifted; one side only is refused
+        for f_base_read, f_refused in (("read-shifted", False), ("read", True)):
+            with self.subTest(base=f_base_read):
+                f_pair = os.path.join(self.m_base_path, f"shift_pair_{f_base_read}")
+                f_run_dir = os.path.join(f_pair, "outputs-native-shift:run")
+                f_base_dir = os.path.join(f_pair, "outputs-native-shift:base")
+                self._lsmReport(
+                    f_run_dir, [(1, 4, "1M", "read-shifted", 80.0, 70.0, 75.0, 10.0)]
+                )
+                self._lsmReport(
+                    f_base_dir, [(1, 4, "1M", f_base_read, 40.0, 30.0, 35.0, 10.0)]
+                )
+                f_builder = CompareDatasetBuilder(self._request("variants", [f_pair]))
+                if f_refused:
+                    with self.assertRaises(CompareShiftError) as f_ctx:
+                        f_builder.load()
+                    self.assertIn(
+                        f"only {f_run_dir} has shifted reads", str(f_ctx.exception)
+                    )
+                else:
+                    f_arms = f_builder.load().arms
+                    self.assertEqual(
+                        [f_a.base_label for f_a in f_arms], ["shift-shifted"]
+                    )
+
     def testSeriesOrderAndLabels(self) -> None:
         f_dir = os.path.join(self.m_base_path, "scrambled_backends")
         f_child_names = [
@@ -2267,43 +2387,32 @@ class CompareDatasetBuilderTest(unittest.TestCase):
                     ],
                 )
             else:
+                # the --shift archives hold a shifted run's report
+                f_read = "read-shifted" if f_name.endswith("-shift") else "read"
                 self._lsmReport(
                     f_c_dir,
                     [
-                        (
-                            1,
-                            4,
-                            "1M",
-                            "write",
-                            100.0,
-                            90.0,
-                            95.0,
-                            10.0,
-                            100.0,
-                            90.0,
-                            95.0,
-                            10.0,
-                            0.5,
-                        )
+                        (1, 4, "1M", "write", 100.0, 90.0, 95.0, 10.0),
+                        (1, 4, "1M", f_read, 80.0, 70.0, 75.0, 10.0),
                     ],
                 )
 
         req = self._request("lsmio", [f_dir])
         ds = CompareDatasetBuilder(req).build()
-        # Each -shift series follows its unshifted series, before the next arm
+        # Each -shifted series follows its unshifted series, before the next arm
         expected = [
             "adios2",
-            "adios2-shift",
+            "adios2-shifted",
             "adios2-sync",
-            "adios2-sync-shift",
+            "adios2-sync-shifted",
             "native",
-            "native-shift",
+            "native-shifted",
             "native-sync",
             "plugin",
             "plugin-sync",
             "rocksdb",
             "rocksdb",
-            "rocksdb-shift",
+            "rocksdb-shifted",
             "rocksdb-sync",
             "leveldb",
             "leveldb-sync",

@@ -2708,7 +2708,10 @@ class RunParseExtractorGapTest(unittest.TestCase):
 
 
 class RunParseNewHeaderLinesTest(unittest.TestCase):
-    """New BENCHMARK PARAMETERS lines must not change what the legacy parsers read."""
+    """New BENCHMARK PARAMETERS lines must not change what the legacy parsers read.
+
+    The one intended change: ' rankShift: 1' makes the aggregate's read row 'read-shifted'.
+    """
 
     # In the order the benchmark prints them (rocksdb build): common parameters,
     # then the read-shift lines, then the engine version.
@@ -2800,16 +2803,49 @@ class RunParseNewHeaderLinesTest(unittest.TestCase):
         for f_plain_path, f_aug_path in zip(f_plain, f_aug):
             f_agg_plain.addLines(data.readBmtoolLines(f_plain_path))
             f_agg_aug.addLines(data.readBmtoolLines(f_aug_path))
-        self.assertEqual(f_agg_aug.aggLines(), f_agg_plain.aggLines())
+        f_shifted_read = "read-shifted,1231.2,1098.12,1165.55,10239.8,163840,10"
+        f_plain_lines = f_agg_plain.aggLines()
+        self.assertEqual(
+            f_plain_lines[2], "read,1231.2,1098.12,1165.55,10239.8,163840,10"
+        )
+        self.assertEqual(f_agg_aug.aggLines(), f_plain_lines[:2] + [f_shifted_read])
 
-        # LsmioLogExtractor.extractPointCombo: the whole dict.
+        # LsmioLogExtractor.extractPointCombo: the whole dict, but the read row's access.
         f_res_plain = LsmioLogExtractor.extractPointCombo(f_plain_pt, self.m_combo)
         f_res_aug = LsmioLogExtractor.extractPointCombo(f_aug_pt, self.m_combo)
+        self.assertEqual(f_res_aug["read"]["bmtool_row"], f_shifted_read)
+        self.assertEqual(f_res_aug["bmtool_agg"]["lines"][2], f_shifted_read)
+        f_res_aug["read"]["bmtool_row"] = f_res_plain["read"]["bmtool_row"]
+        f_res_aug["bmtool_agg"]["lines"][2] = f_res_plain["bmtool_agg"]["lines"][2]
         self.assertEqual(f_res_aug, f_res_plain)
         self.assertEqual(
             f_res_plain["write"]["bmtool_row"],
             "write,731.39,457.88,623.48,10239.8,163840,10",
         )
+
+    def testMixedShiftRankLogsAreRefusedEvenWhenSkippingIncomplete(self) -> None:
+        f_point, f_paths = self._copyLogs("mixed", False)
+        with open(f_paths[0], "r", encoding="utf-8") as f_f:
+            f_text = f_f.read()
+        with open(f_paths[0], "w", encoding="utf-8") as f_f:
+            f_f.write(
+                f_text.replace(
+                    self.LAST_PARAMETER, self.LAST_PARAMETER + " rankShift: 1\n"
+                )
+            )
+        f_run = _stubRun("lsmio", f_point)
+        f_run.plan.combinations = [self.m_combo]
+        f_warnings: List[str] = []
+        # not an ExtractionError: skipping incomplete points must not swallow it
+        with self.assertRaises(data.MixedReadShiftError) as f_ctx:
+            extractRun(f_run, f_skip_incomplete=True, f_warnings=f_warnings)
+        self.assertNotIsInstance(f_ctx.exception, runparse.ExtractionError)
+        self.assertEqual(f_warnings, [])
+        f_msg = str(f_ctx.exception)
+        self.assertTrue(f_msg.startswith("point 'p0' combination 'c': "), f_msg)
+        self.assertIn("rank logs disagree on rankShift", f_msg)
+        self.assertIn(f"shifted {f_paths[0]};", f_msg)
+        self.assertIn(f_paths[1], f_msg)
 
 
 if __name__ == "__main__":
