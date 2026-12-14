@@ -69,6 +69,20 @@ doc/dependencies/11-darshan
 ```
 The remaining dependencies are automatically managed via CMake.
 
+### macOS (Homebrew)
+
+Install required compilation toolchain, libraries, and Python dependencies via [Homebrew](https://brew.sh/):
+
+```bash
+brew install \
+  cmake openmpi \
+  glog googletest gflags \
+  cli11 fmt \
+  leveldb rocksdb tlx \
+  hdf5-mpi adios2 \
+  numpy python-matplotlib
+```
+
 ### HPC Cluster Environment (Rocky Linux / RedHat)
 
 On HPC systems such as Viking, ARCHER2, or Isambard:
