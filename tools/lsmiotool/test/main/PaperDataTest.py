@@ -2127,8 +2127,8 @@ class PaperDataGoldenTest(unittest.TestCase):
                     os.path.join(_REPO_ROOT, "lsmio-data"),
                     f_out,
                 )
-            # 38 earlier synthetic + 28 new synthetic (Viking2 v2 & Archer2) + 8 Cirrus (IOR + LSMIO) + 30 EPOC++ = 104
-            self.assertEqual(len(f_results), 104)
+            # 38 earlier synthetic + 28 new synthetic (Viking2 v2 & Archer2) + 8 Cirrus (IOR + LSMIO) + 40 EPOC++ = 114
+            self.assertEqual(len(f_results), 114)
             for f_result in f_results:
                 f_name = f_result.spec.output
                 with open(os.path.join(f_out, f_name), "rb") as f_new:
