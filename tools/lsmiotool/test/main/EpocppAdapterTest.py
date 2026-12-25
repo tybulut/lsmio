@@ -37,6 +37,7 @@ an epocpp on PATH; without one (or without mpirun) it is skipped.
 
 import os
 import re
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -58,7 +59,7 @@ _TEMPLATE = EpocppAdapter.templatePath(_SHARE_ROOT)
 _OUTPUT_SETUPS = ("POSIX", "ADIOS2", "PLUGIN", "NATIVE")
 
 # The recommended decks (~/src/decks/input-*-{small,large}.deck) up to their output
-# block, with nppc and nx as placeholders: the template's physics, exactly
+# block, with grid/domain/step/nppc as placeholders: the template's physics, exactly
 _PHYSICS = """begin:constant
   drift_p = 2.5e-24
   temp = 273
@@ -68,12 +69,12 @@ end:constant
 
 begin:control
    x_min = 0
-   x_max = 5.0e5
+   x_max = ${x_max}
    y_min = x_min
-   y_max = x_max
+   y_max = ${y_max}
    nx = ${nx}
-   ny = nx
-   nsteps = 10
+   ny = ${ny}
+   nsteps = ${nsteps}
 end:control
 
 begin:boundaries
@@ -140,10 +141,11 @@ class EpocppTemplateTest(unittest.TestCase):
             f_f.write(f_text)
         return f_path
 
-    def testShippedTemplateHasExactlyTheThreePlaceholders(self) -> None:
+    def testShippedTemplateHasExactlyTheSevenPlaceholders(self) -> None:
         f_text = self.m_adapter.readTemplate(_TEMPLATE)
         self.assertEqual(
-            sorted(set(re.findall(r"\$\{(\w+)\}", f_text))), ["nppc", "nx", "output"]
+            sorted(set(re.findall(r"\$\{(\w+)\}", f_text))),
+            ["nppc", "nsteps", "nx", "ny", "output", "x_max", "y_max"],
         )
 
     def testTemplatePhysicsIsExactlyTheRecommendedDecks(self) -> None:
@@ -173,11 +175,15 @@ class EpocppTemplateTest(unittest.TestCase):
             self.m_adapter.readTemplate(self.m_dir)
 
     def testWrongPlaceholdersAreRefused(self) -> None:
+        f_base = (
+            "nx = ${nx}\nny = ${ny}\nx_max = ${x_max}\ny_max = ${y_max}\n"
+            "nsteps = ${nsteps}\nnppc = ${nppc}\n${output}\n"
+        )
         for f_text in (
             "nx = ${nx}\n${output}\n",
-            "nx = ${nx}\nnppc = ${nppc}\n${output}\nny = ${ny}\n",
-            "nx = ${nx}\nnppc = ${nppc}\n${output}\ncost = $5\n",
-            "nx = $nx\nnppc = ${nppc}\n${output}\n",
+            f_base + "extra = ${extra}\n",
+            f_base + "cost = $5\n",
+            f_base.replace("${nx}", "$nx"),
         ):
             with (
                 self.subTest(f_text=f_text),
@@ -342,6 +348,139 @@ class EpocppDeckTest(unittest.TestCase):
             self.m_adapter.renderDeck(self.m_template, "POSIX", " Large "),
             self.m_adapter.renderDeck(self.m_template, "POSIX", "large"),
         )
+
+    def testFactorRanksAndInvalidInputs(self) -> None:
+        f_expected = {
+            1: (1, 1),
+            2: (2, 1),
+            3: (3, 1),
+            4: (2, 2),
+            7: (7, 1),
+            8: (4, 2),
+            16: (4, 4),
+            24: (6, 4),
+            32: (8, 4),
+            40: (8, 5),
+            48: (8, 6),
+            64: (8, 8),
+            128: (16, 8),
+            192: (16, 12),
+            256: (16, 16),
+        }
+        for f_ranks, (f_px, f_py) in f_expected.items():
+            with self.subTest(f_ranks=f_ranks):
+                self.assertEqual(EpocppAdapter.factorRanks(f_ranks), (f_px, f_py))
+                self.assertEqual(f_px * f_py, f_ranks)
+                self.assertGreaterEqual(f_px, f_py)
+        for f_bad in (0, -1, -8, True, False, 2.0, "4", None):
+            with (
+                self.subTest(f_bad=f_bad),
+                self.assertRaises(BenchmarkConfigurationError),
+            ):
+                EpocppAdapter.factorRanks(f_bad)  # type: ignore[arg-type]
+
+    def testWeakDeckParamsAndRenderDeck(self) -> None:
+        for f_ranks in (1, 2, 4, 8, 16, 24, 32, 40, 48, 64, 128, 192, 256):
+            f_px, f_py = EpocppAdapter.factorRanks(f_ranks)
+            f_params = EpocppAdapter.weakDeckParams(f_ranks)
+            self.assertEqual(
+                f_params,
+                {
+                    "nx": 256 * f_px,
+                    "ny": 256 * f_py,
+                    "nppc": 64,
+                    "nsteps": 4,
+                    "x_max": 5.0e5 * f_px,
+                    "y_max": 5.0e5 * f_py,
+                },
+            )
+            f_text = self.m_adapter.renderDeck(
+                self.m_template, "POSIX", "large", f_scaling="weak", f_ranks=f_ranks
+            )
+            self.assertIn(f"\n   nx = {256 * f_px}\n", f_text)
+            self.assertIn(f"\n   ny = {256 * f_py}\n", f_text)
+            self.assertIn("\n  nppc = 64\n", f_text)
+            self.assertIn("\n   nsteps = 4\n", f_text)
+            f_xm = float(re.search(r"^\s*x_max\s*=\s*(\S+)\s*$", f_text, re.M).group(1))
+            f_ym = float(re.search(r"^\s*y_max\s*=\s*(\S+)\s*$", f_text, re.M).group(1))
+            self.assertAlmostEqual(f_xm / (256 * f_px), 5.0e5 / 256.0)
+            self.assertAlmostEqual(f_ym / (256 * f_py), 5.0e5 / 256.0)
+            self.assertNotIn("$", f_text)
+
+        # Case-insensitive scaling and explicit overrides
+        f_override = self.m_adapter.renderDeck(
+            self.m_template,
+            "POSIX",
+            f_scaling=" WEAK ",
+            f_ranks=2,
+            f_nx=32,
+            f_ny=16,
+            f_nppc=4,
+            f_nsteps=6,
+            f_x_max=1000.0,
+            f_y_max=500.0,
+        )
+        self.assertIn("\n   nx = 32\n", f_override)
+        self.assertIn("\n   ny = 16\n", f_override)
+        self.assertIn("\n  nppc = 4\n", f_override)
+        self.assertIn("\n   nsteps = 6\n", f_override)
+        self.assertIn("\n   x_max = 1000\n", f_override)
+        self.assertIn("\n   y_max = 500\n", f_override)
+
+    def testStrongBackwardCompatibilityAndValidationErrors(self) -> None:
+        f_strong = self.m_adapter.renderDeck(self.m_template, "POSIX", "small")
+        self.assertIn("\n   x_max = 5.0e5\n", f_strong)
+        self.assertIn("\n   y_max = x_max\n", f_strong)
+        self.assertIn("\n   nx = 128\n", f_strong)
+        self.assertIn("\n   ny = nx\n", f_strong)
+        self.assertIn("\n   nsteps = 10\n", f_strong)
+        self.assertIn("\n  nppc = 64\n", f_strong)
+
+        # Explicit overrides in strong mode
+        f_strong_ovr = self.m_adapter.renderDeck(
+            self.m_template,
+            "POSIX",
+            "small",
+            f_ny=64,
+            f_nsteps=5,
+            f_x_max=2.5e5,
+            f_y_max=1.25e5,
+        )
+        self.assertIn("\n   ny = 64\n", f_strong_ovr)
+        self.assertIn("\n   nsteps = 5\n", f_strong_ovr)
+        self.assertIn("\n   x_max = 250000\n", f_strong_ovr)
+        self.assertIn("\n   y_max = 125000\n", f_strong_ovr)
+
+        for f_bad_scaling in ("medium", "", None, 123):
+            with self.assertRaises(BenchmarkConfigurationError):
+                self.m_adapter.renderDeck(
+                    self.m_template, "POSIX", f_scaling=f_bad_scaling  # type: ignore[arg-type]
+                )
+        for f_bad_ranks in (None, 0, -2, True, "2"):
+            with self.assertRaises(BenchmarkConfigurationError):
+                self.m_adapter.renderDeck(
+                    self.m_template,
+                    "POSIX",
+                    f_scaling="weak",
+                    f_ranks=f_bad_ranks,  # type: ignore[arg-type]
+                )
+        for f_kw in (
+            {"f_ny": 0},
+            {"f_ny": True},
+            {"f_nsteps": 0},
+            {"f_nsteps": False},
+            {"f_x_max": 0.0},
+            {"f_x_max": -1.0},
+            {"f_x_max": True},
+            {"f_x_max": float("nan")},
+            {"f_x_max": float("inf")},
+            {"f_y_max": "5.0e5"},
+        ):
+            with (
+                self.subTest(f_kw=f_kw),
+                self.assertRaises(BenchmarkConfigurationError),
+            ):
+                self.m_adapter.renderDeck(self.m_template, "POSIX", **f_kw)
 
 
 class EpocppCommandTest(unittest.TestCase):
@@ -571,6 +710,101 @@ class EpocppRealRunTest(unittest.TestCase):
                         self.assertNotIn("FAILED", f_out)
                     else:
                         self.assertNotIn("BENCHMARK RESULTS:", f_out)
+
+    def testWeakScaledRectangularDeckRunsOnTwoRanks(self) -> None:
+        for f_setup in ("POSIX", "NATIVE-BW"):
+            f_ext = EpocppAdapter.OUTPUT_EXTENSIONS[EpocppAdapter.splitSetup(f_setup)[0]]
+            f_expected = [
+                f"data{f_step:05d}_{f_rank:03d}.{f_ext}"
+                for f_step in range(5)
+                for f_rank in range(2)
+            ]
+            with self.subTest(f_setup=f_setup):
+                f_root = os.path.join(self.m_dir, f"weak-rect-{f_setup}")
+                f_work = os.path.join(f_root, "work")
+                f_data = os.path.join(f_root, "data")
+                os.makedirs(f_work)
+                os.makedirs(f_data)
+                self.m_adapter.writeDeck(
+                    self.m_adapter.renderDeck(
+                        self.m_template,
+                        f_setup,
+                        f_scaling="weak",
+                        f_ranks=2,
+                        f_nx=32,
+                        f_ny=16,
+                        f_nppc=4,
+                    ),
+                    f_work,
+                )
+                f_cmd = self.m_adapter.buildCommand(
+                    _EPOCPP, f_setup, f_work, f_data, f_work, f"{f_root}/out.log"
+                )
+                f_env = {
+                    f_k: f_v
+                    for f_k, f_v in os.environ.items()
+                    if f_k != "ADIOS2_PLUGIN_PATH"
+                }
+                f_proc = subprocess.run(
+                    [_MPIRUN, "-np", "2", *f_cmd.argv],
+                    cwd=f_cmd.working_dir,
+                    env=f_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                f_out = f_proc.stdout + f_proc.stderr
+                self.assertEqual(f_proc.returncode, 0, f_out)
+                self.assertRegex(f_out, r"Runtime = [0-9.]+")
+                self.assertEqual(sorted(os.listdir(f_data)), f_expected)
+                if EpocppAdapter.splitSetup(f_setup)[1] == EpocppAdapter.KIND_BANDWIDTH:
+                    self.assertIn("BENCHMARK RESULTS:", f_out)
+                    self.assertRegex(f_out, r"\nwrite,[0-9]")
+                    self.assertRegex(f_out, r"\nread,[0-9]")
+                    self.assertNotIn("FAILED", f_out)
+
+    @unittest.skipUnless(
+        os.environ.get("LSMIOTOOL_TEST_EPOCPP_WEAK_TILE") == "1",
+        "set LSMIOTOOL_TEST_EPOCPP_WEAK_TILE=1 to run the 1-node 256x256 weak tile",
+    )
+    def testWeakTileSingleNodeFootprintAndRuntime(self) -> None:
+        f_root = os.path.join(self.m_dir, "weak-tile-1node")
+        f_work = os.path.join(f_root, "work")
+        f_data = os.path.join(f_root, "data")
+        os.makedirs(f_work)
+        os.makedirs(f_data)
+        self.m_adapter.writeDeck(
+            self.m_adapter.renderDeck(
+                self.m_template, "NONE", f_scaling="weak", f_ranks=1
+            ),
+            f_work,
+        )
+        f_cmd = self.m_adapter.buildCommand(
+            _EPOCPP, "NONE", f_work, f_data, f_work, f"{f_root}/out.log"
+        )
+        f_env = {
+            f_k: f_v for f_k, f_v in os.environ.items() if f_k != "ADIOS2_PLUGIN_PATH"
+        }
+        f_proc = subprocess.run(
+            [_MPIRUN, "-np", "1", *f_cmd.argv],
+            cwd=f_cmd.working_dir,
+            env=f_env,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        f_out = f_proc.stdout + f_proc.stderr
+        self.assertEqual(f_proc.returncode, 0, f_out)
+        f_runtime = EpocppAdapter.runtimeOf(f_out)
+        self.assertIsNotNone(f_runtime)
+        self.assertGreater(f_runtime, 0.0)
+        f_rss_mib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0
+        print(
+            f"WEAK TILE 1-NODE: Runtime = {f_runtime:.3f} s, "
+            f"s/step = {f_runtime / EpocppAdapter.WEAK_NSTEPS:.3f} s, "
+            f"Peak RSS = {f_rss_mib:.1f} MiB",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

@@ -420,6 +420,7 @@ class RunRequest:
         "m_repeats",
         "m_nodes",
         "m_shift",
+        "m_scaling",
         "_frozen",
     )
 
@@ -443,6 +444,7 @@ class RunRequest:
         f_repeats: Optional[int] = None,
         f_nodes: Optional[Sequence[int]] = None,
         f_shift: bool = False,
+        f_scaling: str = "strong",
     ) -> None:
         if isinstance(f_mode, bool):
             f_ssd = f_mode
@@ -574,6 +576,14 @@ class RunRequest:
             f_nodes = tuple(f_nodes)
         if not isinstance(f_shift, bool):
             raise PlanValidationError(f"shift must be a boolean, got: {f_shift!r}")
+        if not isinstance(f_scaling, str) or f_scaling.strip().lower() not in (
+            "strong",
+            "weak",
+        ):
+            raise PlanValidationError(
+                f"scaling must be 'strong' or 'weak', got: {f_scaling!r}"
+            )
+        f_norm_scaling = f_scaling.strip().lower()
 
         super().__setattr__("m_target", f_target.strip().lower())
         super().__setattr__("m_scale", f_scale.strip().lower())
@@ -592,6 +602,7 @@ class RunRequest:
         super().__setattr__("m_repeats", f_repeats)
         super().__setattr__("m_nodes", f_nodes)
         super().__setattr__("m_shift", f_shift)
+        super().__setattr__("m_scaling", f_norm_scaling)
         super().__setattr__("_frozen", True)
 
     def __setattr__(self, f_key: str, f_value: Any) -> None:
@@ -714,6 +725,11 @@ class RunRequest:
         """Every backends arm runs the shift variant (--shift)."""
         return self.m_shift
 
+    @property
+    def scaling(self) -> str:
+        """Scaling mode for epocpp runs ('strong' or 'weak')."""
+        return self.m_scaling
+
     def toDict(self) -> Dict[str, Any]:
         f_dict: Dict[str, Any] = {
             "target": self.m_target,
@@ -751,6 +767,8 @@ class RunRequest:
             f_dict["nodes"] = list(self.m_nodes)
         if self.m_shift:
             f_dict["shift"] = True
+        if self.m_scaling != "strong":
+            f_dict["scaling"] = self.m_scaling
         return f_dict
 
     def __repr__(self) -> str:
@@ -772,7 +790,8 @@ class RunRequest:
             f"fast={self.m_fast!r}, "
             f"repeats={self.m_repeats!r}, "
             f"nodes={self.m_nodes!r}, "
-            f"shift={self.m_shift!r})"
+            f"shift={self.m_shift!r}, "
+            f"scaling={self.m_scaling!r})"
         )
 
     def __eq__(self, f_other: Any) -> bool:
@@ -795,6 +814,7 @@ class RunRequest:
                 and self.m_repeats == f_other.m_repeats
                 and self.m_nodes == f_other.m_nodes
                 and self.m_shift == f_other.m_shift
+                and self.m_scaling == f_other.m_scaling
             )
         return False
 
@@ -1615,6 +1635,7 @@ class RunPlanner:
     # so it gets about twice their headroom: 22 hours, clear of the 24-hour limit of
     # some queues (ARCHER2's 'standard' QoS)
     EPOCPP_SMALL_DECK_ONE_NODE_HOURS = 22
+    EPOCPP_WEAK_DECK_HOURS = 22
     EPOCPP_LARGE_DECK_HOURS: Dict[int, int] = {8: 12, 16: 12, 32: 16, 48: 20, 64: 36}
 
     DEFAULT_SETUPS: Dict[str, str] = {
@@ -1690,8 +1711,14 @@ class RunPlanner:
         return cls.SCALE_MATRICES[f_scale]
 
     @classmethod
-    def epocppPointHours(cls, f_scale: str, f_sp: ScalePoint) -> int:
+    def epocppPointHours(
+        cls, f_scale: str, f_sp: ScalePoint, f_scaling: str = "strong"
+    ) -> int:
         """An epocpp point's walltime in hours when --time is not given."""
+        if f_scaling == "weak":
+            if f_scale in ("local", "bake"):
+                return cls.EPOCPP_SMALL_DECK_HOURS
+            return cls.EPOCPP_WEAK_DECK_HOURS
         if f_scale != "large":
             # Only the small scale's; the test scales (local, bake) keep 12 hours, so
             # their jobs do not queue longer
@@ -1739,6 +1766,10 @@ class RunPlanner:
             raise PlanValidationError(
                 f"Scale '{f_request.scale}' is not supported for epocpp. "
                 f"Allowed: {sorted(cls.EPOCPP_SCALE_MATRICES.keys())}"
+            )
+        if f_request.scaling == "weak" and f_target != "epocpp":
+            raise PlanValidationError(
+                "scaling 'weak' is supported only for target 'epocpp'"
             )
 
         # 2. Strict rejection of LMP large scale and verification of LMP task tuning BEFORE sources
@@ -1843,7 +1874,7 @@ class RunPlanner:
             ):
                 # One point runs every arm, each planned combination x the repeats
                 f_hours = cls.combinationHours(
-                    cls.epocppPointHours(f_scale, f_sp), f_profile
+                    cls.epocppPointHours(f_scale, f_sp, f_request.scaling), f_profile
                 )
                 if f_request.fast:
                     f_hours = max(1, min(23, f_hours // 2))
@@ -2094,6 +2125,7 @@ class RunPlanner:
                 else None
             ),
             f_shift=f_request.shift,
+            f_scaling=f_request.scaling,
         )
 
         if f_target == "lmp":
@@ -2364,6 +2396,7 @@ class ManifestSerializer:
             "repeats",
             "nodes",
             "shift",
+            "scaling",
         }
     )
     REQUIRED_PLAN_KEYS: Set[str] = {
@@ -2624,6 +2657,15 @@ class ManifestSerializer:
         f_shift_raw = f_req_raw.get("shift", False)
         if not isinstance(f_shift_raw, bool):
             raise ManifestValidationError("request.shift must be a boolean")
+        # --scaling: an epocpp run given 'weak' records it
+        f_scaling_raw = f_req_raw.get("scaling", "strong")
+        if not isinstance(f_scaling_raw, str) or f_scaling_raw.strip().lower() not in (
+            "strong",
+            "weak",
+        ):
+            raise ManifestValidationError(
+                "request.scaling must be 'strong' or 'weak'"
+            )
 
         try:
             f_request = RunRequest(
@@ -2642,6 +2684,7 @@ class ManifestSerializer:
                 f_repeats=f_repeats_raw,
                 f_nodes=f_nodes_raw,
                 f_shift=f_shift_raw,
+                f_scaling=f_scaling_raw,
             )
         except Exception as f_err:
             raise ManifestValidationError(f"Invalid request record: {f_err}")
@@ -5258,6 +5301,7 @@ class RunOrchestrator:
                 f_scale=f_scale,
                 f_versioned=f_versioned,
                 f_target=f_ctxs[0]["plan"].request.target,
+                f_scaling=f_ctxs[0]["plan"].request.scaling,
             )
 
         # Points already archived (per run arm; a paired baseline is archived with each)
@@ -5861,6 +5905,7 @@ class RunOrchestrator:
                 f_explicit=f_explicit_dest,
                 f_versioned=bool(getattr(f_request, "versioned", False)),
                 f_target=getattr(f_request, "target", None),
+                f_scaling=getattr(f_request, "scaling", "strong"),
             )
 
             f_planner_obj = self.m_planner or RunPlanner
@@ -6006,6 +6051,7 @@ class RunOrchestrator:
                         f_fast=f_request.fast,
                         f_repeats=f_request.repeats,
                         f_nodes=f_request.nodes,
+                        f_scaling=f_request.scaling,
                     )
                     try:
                         f_plan = f_planner_obj.createPlan(

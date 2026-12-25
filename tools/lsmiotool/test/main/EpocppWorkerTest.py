@@ -143,14 +143,22 @@ class _EpocppWorkerHarness(unittest.TestCase):
         shutil.rmtree(self.m_temp_dir, ignore_errors=True)
 
     def _manifest(
-        self, f_setup: str, f_repeats: int, f_scale: str = "local"
+        self,
+        f_setup: str,
+        f_repeats: int,
+        f_scale: str = "local",
+        f_scaling: str = "strong",
     ) -> Tuple[RunPlan, ArtifactLayout]:
         self.m_runs += 1
         f_run_id = f"run-20261018T000000Z-{self.m_runs:012x}"
         f_tokens = iter(range(self.m_runs * 100, self.m_runs * 100 + 100))
         f_plan = RunPlanner.createPlan(
             f_request=RunRequest(
-                "epocpp", f_scale, f_setup=f_setup, f_repeats=f_repeats
+                "epocpp",
+                f_scale,
+                f_setup=f_setup,
+                f_repeats=f_repeats,
+                f_scaling=f_scaling,
             ),
             f_profile=self.m_profile,
             f_run_id_source=lambda: f_run_id,
@@ -373,6 +381,76 @@ class EpocppWorkerTest(_EpocppWorkerHarness):
                 self.assertEqual(
                     f_f.read(), EpocppAdapter().renderDeck(f_template, "POSIX", "small")
                 )
+
+    def testWeakScaledBakePointRendersDeckForPointTasksAndExportsPayload(
+        self,
+    ) -> None:
+        """In-process weak-scaled bake point 01-tasks-2 renders a 2-rank rectangular
+        deck and exports PayloadBytes == 2 * 2_013_265_920 in epocpp-report.csv."""
+        import csv
+
+        from lsmiotool.lib import epocppreport
+        from lsmiotool.lib.export import exportEpocppPoint, generateEpocppReports
+
+        f_assets = os.path.join(_SHARE_ROOT, "lmp-reaxff")
+        f_template = EpocppAdapter().readTemplate(
+            EpocppAdapter.templatePath(_SHARE_ROOT)
+        )
+        f_plan, f_layout = self._manifest(
+            "POSIX", 1, f_scale="bake", f_scaling="weak"
+        )
+        f_sp = f_plan.scale_points[1]
+        self.assertEqual((f_sp.tasks, f_sp.nodes), (2, 2))
+        f_point_id = f_layout.pointDirName(f_sp, 1)
+        self.assertEqual(f_point_id, "01-tasks-2")
+
+        f_environ = {
+            "HOME": self.m_home,
+            "PATH": f"{self.m_bin}:{os.environ.get('PATH', '')}",
+            "LSMIO_RANK": "0",
+            "SLURMD_NODENAME": "node042",
+            "MOCK_LOG": self.m_log,
+        }
+        with unittest.mock.patch.dict(os.environ, f_environ):
+            f_rc = AllocationController(f_asset_source=f_assets).run(
+                f_manifest_path=f_layout.manifestPath, f_point_id=f_point_id
+            )
+        self.assertEqual(f_rc, 0)
+
+        f_expected_deck = EpocppAdapter().renderDeck(
+            f_template, "POSIX", "small", f_scaling="weak", f_ranks=2
+        )
+        f_expected_payload = 2 * 2_013_265_920
+        self.assertEqual(
+            epocppreport.deckPayloadBytes(f_expected_deck), f_expected_payload
+        )
+        for f_rf, f_bs in STANDARD_COMBINATION_TUPLES:
+            f_work = f_layout.pointCombinationWorkDir(f_sp, f"c{f_rf}_b{f_bs}", 1)
+            with open(os.path.join(f_work, "input.deck")) as f_f:
+                f_deck = f_f.read()
+            self.assertEqual(f_deck, f_expected_deck)
+            self.assertEqual(epocppreport.deckPayloadBytes(f_deck), f_expected_payload)
+
+        f_arm_dir = os.path.join(self.m_temp_dir, "archive", "outputs-epocpp-posix")
+        f_written = exportEpocppPoint(
+            f_layout=f_layout,
+            f_evidence_store=EvidenceStore(f_layout, f_plan=f_plan),
+            f_scale_point=f_sp,
+            f_ordinal=1,
+            f_combinations=f_plan.combinations,
+            f_arm_id="epocpp-posix",
+            f_repeats=1,
+            f_node_dir=os.path.join(f_arm_dir, str(f_sp.nodes)),
+        )
+        self.assertEqual(f_written, len(STANDARD_COMBINATION_TUPLES))
+        self.assertTrue(generateEpocppReports(f_arm_dir))
+        with open(
+            os.path.join(f_arm_dir, epocppreport.ARM_REPORT_FILE), newline=""
+        ) as f_f:
+            f_rows = list(csv.DictReader(f_f))
+        self.assertEqual(len(f_rows), len(STANDARD_COMBINATION_TUPLES))
+        for f_row in f_rows:
+            self.assertEqual(int(f_row["PayloadBytes"]), f_expected_payload)
 
     def testAFailedPurgeFailsTheCombination(self) -> None:
         f_plan, f_layout = self._manifest("POSIX", 2)

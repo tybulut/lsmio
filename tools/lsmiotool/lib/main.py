@@ -330,7 +330,11 @@ class ParseMain(BaseMain):
         else:
             f_dests = [
                 resolveArchiveDest(
-                    f_root, f_mode=f_mode, f_scale=f_scale, f_target=f_target
+                    f_root,
+                    f_mode=f_mode,
+                    f_scale=f_scale,
+                    f_target=f_target,
+                    f_scaling=self.m_request.scaling,
                 )
                 for f_root in self._benchmarkRoots()
             ]
