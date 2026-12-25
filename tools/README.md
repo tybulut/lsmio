@@ -365,7 +365,7 @@ Before allocating a run root or interacting with the scheduler:
 
 ### 2.11 Correlation Tokens, Pre-Spawn Dispatch Protocol & Handle Recovery
 
-- **Correlation Token**: A 27-character identifier matching `^lm-[0-9a-f]{24}$` (prefix `lm-` followed by 24 lowercase hexadecimal characters) generated per scale point plan and transported exclusively as the scheduler job name.
+- **Correlation Token**: A 24-character fixed-width (`3-2-3-4-8`) identifier `<tgt>-<scale><mode>-<hdd|ssd>-n<NNN>-<8hex>` (target `ior`/`lmp`/`lsm`/`epo`, scale `o`/`b`/`s`/`l`/`v`/`c`, mode `s` standard/strong, `w` weak, `h` shift, `v` versioned, `c` custom `--nodes`, storage `hdd`/`ssd`, 3-digit zero-padded node count `n001`–`n999`, and 8 lowercase hex characters; e.g. `epo-sw-ssd-n048-a4a9e095`) generated per scale point plan and transported exclusively as the scheduler job name. Legacy 27-character tokens matching `^lm-[0-9a-f]{24}$` remain accepted for existing manifests.
 - **4-Step Dispatch Protocol**:
   1. `submission_requested`: Written to point evidence before scheduler command argv preparation.
   2. `submission_dispatched`: Written immediately before spawning the scheduler process (contains exact planned argv, correlation token, and script/point correlation).

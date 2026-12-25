@@ -1476,7 +1476,52 @@ def scaleFixedWalltime(f_walltime: str, f_runs: int, f_max_hours: int = 48) -> s
 class RunPlanner:
     """Pure planner that validates domain constraints and creates immutable RunPlan records."""
 
-    TOKEN_PATTERN: re.Pattern = re.compile(r"^lm-[0-9a-f]{24}$")
+    TOKEN_PATTERN: re.Pattern = re.compile(
+        r"^(?:lm-[0-9a-f]{24}|(?:ior|lmp|lsm|epo)-[obslvc][swhcv]-(?:hdd|ssd)-n[0-9]{3,}-[0-9a-f]{8})$"
+    )
+    TOKEN_TARGET_CODES: Dict[str, str] = {
+        "ior": "ior",
+        "lmp": "lmp",
+        "lsmio": "lsm",
+        "epocpp": "epo",
+    }
+    TOKEN_SCALE_CODES: Dict[str, str] = {
+        "local": "o",
+        "bake": "b",
+        "small": "s",
+        "large": "l",
+        "variants": "v",
+    }
+
+    @classmethod
+    def makeCorrelationToken(
+        cls,
+        f_target: str,
+        f_scale: str,
+        f_nodes: int,
+        f_ssd: bool = False,
+        f_scaling: str = "strong",
+        f_shift: bool = False,
+        f_versioned: bool = False,
+        f_custom_nodes: bool = False,
+        f_hex_suffix: Optional[str] = None,
+    ) -> str:
+        """Build a 24-char 3-2-3-4-8 correlation token / scheduler job name."""
+        f_tgt = cls.TOKEN_TARGET_CODES[f_target]
+        f_sc = cls.TOKEN_SCALE_CODES.get(f_scale, "c")
+        if f_scaling == "weak":
+            f_mode = "w"
+        elif f_shift:
+            f_mode = "h"
+        elif f_versioned:
+            f_mode = "v"
+        elif f_custom_nodes:
+            f_mode = "c"
+        else:
+            f_mode = "s"
+        f_storage = "ssd" if f_ssd else "hdd"
+        f_suffix = secrets.token_hex(4) if f_hex_suffix is None else f_hex_suffix
+        return f"{f_tgt}-{f_sc}{f_mode}-{f_storage}-n{f_nodes:03d}-{f_suffix}"
 
     # bmtool run_matrix_workload order: for rf in 4 16; for bs in 1M 64K 8M
     ORDERED_COMBINATIONS: Tuple[Combination, ...] = (
@@ -2045,20 +2090,25 @@ class RunPlanner:
             f_scheduled_points.append(f_res)
 
         # 6. Now generate correlation tokens, run ID, and manifest timestamp
-        if f_token_source is None:
-            f_eff_token_source: Callable[[], str] = lambda: (
-                f"lm-{secrets.token_hex(12)}"
-            )
-        else:
-            f_eff_token_source = f_token_source
-
         f_tokens: List[str] = []
         f_seen_tokens: Set[str] = set()
-        for _ in f_scale_points:
-            f_token = f_eff_token_source()
+        for f_sp in f_scale_points:
+            if f_token_source is None:
+                f_token = cls.makeCorrelationToken(
+                    f_target=f_target,
+                    f_scale=f_scale,
+                    f_nodes=f_sp.nodes,
+                    f_ssd=f_request.ssd,
+                    f_scaling=f_request.scaling,
+                    f_shift=f_request.shift,
+                    f_versioned=f_request.versioned,
+                    f_custom_nodes=f_request.nodes is not None,
+                )
+            else:
+                f_token = f_token_source()
             if not isinstance(f_token, str) or not cls.TOKEN_PATTERN.match(f_token):
                 raise PlanValidationError(
-                    f"Generated correlation token '{f_token}' is invalid; must match '^lm-[0-9a-f]{{24}}$'"
+                    f"Generated correlation token '{f_token}' is invalid; must match '{cls.TOKEN_PATTERN.pattern}'"
                 )
             if f_token in f_seen_tokens:
                 raise PlanValidationError(
@@ -2233,7 +2283,7 @@ class ManifestDocument:
         for f_tok in f_tokens:
             if not isinstance(f_tok, str) or not RunPlanner.TOKEN_PATTERN.match(f_tok):
                 raise ManifestValidationError(
-                    f"Token '{f_tok}' is invalid; must match '^lm-[0-9a-f]{{24}}$'"
+                    f"Token '{f_tok}' is invalid; must match '{RunPlanner.TOKEN_PATTERN.pattern}'"
                 )
             if f_tok in f_seen_tokens:
                 raise ManifestValidationError(f"Duplicate correlation token: '{f_tok}'")
@@ -2937,7 +2987,7 @@ class ManifestSerializer:
         for f_idx, f_tok in enumerate(f_tokens_raw):
             if not isinstance(f_tok, str) or not RunPlanner.TOKEN_PATTERN.match(f_tok):
                 raise ManifestValidationError(
-                    f"tokens[{f_idx}] '{f_tok}' is invalid; must match '^lm-[0-9a-f]{{24}}$'"
+                    f"tokens[{f_idx}] '{f_tok}' is invalid; must match '{RunPlanner.TOKEN_PATTERN.pattern}'"
                 )
             if f_tok in f_seen_tokens:
                 raise ManifestValidationError(
