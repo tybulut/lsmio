@@ -620,7 +620,7 @@ class EpocppPlanTest(unittest.TestCase):
                 f_clock=lambda: "2026-10-18T00:00:00Z",
             )
 
-        # Weak walltimes: 12h on local/bake, 22h on small/large (11h with --fast)
+        # Weak walltimes: 12h on local/bake/small (6h with --fast), 22h on large (11h with --fast)
         def _hours(f_plan) -> List[str]:
             return [f_p.walltime for f_p in f_plan.scheduled_points]
 
@@ -631,23 +631,27 @@ class EpocppPlanTest(unittest.TestCase):
             _hours(self._plan("bake", f_scaling="weak")), ["12:00:00"] * 4
         )
         self.assertEqual(
-            _hours(self._plan("small", f_scaling="weak")), ["22:00:00"] * 9
+            _hours(self._plan("small", f_scaling="weak")), ["12:00:00"] * 9
         )
         self.assertEqual(
             _hours(self._plan("large", f_scaling="weak")), ["22:00:00"] * 5
         )
         self.assertEqual(
             _hours(self._plan("small", f_scaling="weak", f_fast=True)),
-            ["11:00:00"] * 9,
+            ["06:00:00"] * 9,
+        )
+        self.assertEqual(
+            _hours(self._plan("large", f_scaling="weak", f_fast=True)),
+            ["11:00:00"] * 5,
         )
         f_archer2 = self.m_registry.getProfile("ARCHER2")
-        for f_scale in ("small", "large"):
+        for f_scale, f_expected_wall in (("small", "12:00:00"), ("large", "22:00:00")):
             f_plan = self._plan(f_scale, f_profile=f_archer2, f_scaling="weak")
             self.assertEqual(
                 {f_p.qos for f_p in f_plan.scheduled_points}, {"standard"}
             )
             self.assertEqual(
-                {f_p.walltime for f_p in f_plan.scheduled_points}, {"22:00:00"}
+                {f_p.walltime for f_p in f_plan.scheduled_points}, {f_expected_wall}
             )
 
         # Manifest round-trip: strong omits 'scaling', weak emits 'scaling': 'weak'

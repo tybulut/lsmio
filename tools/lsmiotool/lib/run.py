@@ -1761,7 +1761,7 @@ class RunPlanner:
     ) -> int:
         """An epocpp point's walltime in hours when --time is not given."""
         if f_scaling == "weak":
-            if f_scale in ("local", "bake"):
+            if f_scale != "large":
                 return cls.EPOCPP_SMALL_DECK_HOURS
             return cls.EPOCPP_WEAK_DECK_HOURS
         if f_scale != "large":
