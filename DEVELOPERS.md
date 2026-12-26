@@ -6,6 +6,7 @@
 * Use snake-case for member variables and function arguments / variables
 * For class member variables use  m_ prefix.
 * For function and method argument variables use f_ prefix.
+* For changed Python files under `tools/lsmiotool/`, run `ruff` (`ruff check` and `ruff format --check`) alongside `./build.sh py-xtest`.
 
 ## Build System
 The project uses CMake and provides a `build.sh` helper script for common tasks.
