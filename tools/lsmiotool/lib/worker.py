@@ -3163,6 +3163,8 @@ class AllocationController:
                 f_adapter.readTemplate(EpocppAdapter.templatePath(f_share_root)),
                 f_setup,
                 EpocppAdapter.deckForScale(f_manifest.request.scale),
+                f_scaling=f_manifest.request.scaling,
+                f_ranks=f_point.tasks,
             )
             f_adapter.writeDeck(f_deck, f_work_dir)
             f_exe = f_manifest.site.executables["epocpp"]

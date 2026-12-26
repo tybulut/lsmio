@@ -56,7 +56,7 @@ common cmds:
   run <ior|lsmio|lmp> <local|bake|small|large|variants> [<variants>] [--ssd] [--setup <name>] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--versioned] [--nodes <list>] [--fast] [--foreground]
   run lsmio backends <local|bake|small|large> [<backends>] [--shift] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--nodes <list>] [--fast] [--foreground]
   run ior <local|bake|small|large> [<ior setups>] [--ssd] [--setup <IOR setup>] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--nodes <list>] [--fast] [--foreground]
-  run epocpp backends <local|bake|small|large> [<backends>] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--repeats <n>] [--nodes <list>] [--fast] [--foreground]
+  run epocpp backends <local|bake|small|large> [<backends>] [--scaling <strong|weak>] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <dir>] [--time <hours>] [--repeats <n>] [--nodes <list>] [--fast] [--foreground]
 
 other cmds:
   latex data <sources.yaml> --data-dir <dir> --output-dir <dir>
@@ -119,7 +119,7 @@ RUN_HELP_TEXT = """Usage:
   lsmiotool run <benchmark> <scale> [<variants>] [--ssd] [--setup <name>] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--versioned] [--nodes <list>] [--fast] [--foreground]
   lsmiotool run lsmio backends <scale> [<backends>] [--shift] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--nodes <list>] [--fast] [--foreground]
   lsmiotool run ior <local|bake|small|large> [<ior setups>] [--ssd] [--setup <IOR setup>] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--nodes <list>] [--fast] [--foreground]
-  lsmiotool run epocpp backends <local|bake|small|large> [<backends>] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--repeats <n>] [--nodes <list>] [--fast] [--foreground]
+  lsmiotool run epocpp backends <local|bake|small|large> [<backends>] [--scaling <strong|weak>] [--ssd] [--archive|--no-archive] [--resume] [--out-dir <path>] [--time <hours>] [--repeats <n>] [--nodes <list>] [--fast] [--foreground]
 
 Arguments:
   <benchmark>   Supported benchmarks: ior, lsmio, lmp, epocpp ('run epocpp backends')
@@ -208,6 +208,10 @@ Options:
                 walltime does not budget) and archives as outputs-<arm>-shift/<nodes>,
                 next to the unshifted arm. A 1-node point reads its own store, so it
                 doubles as a check. Pass it again to --resume a shifted run.
+  --scaling <strong|weak>
+                Only for 'run epocpp backends': 'strong' (default) keeps the global
+                deck fixed across node counts; 'weak' assigns a fixed 256x256 tile
+                (nppc=64, nsteps=4) per MPI rank and archives to epocpp/<scale>-weak.
   --fast        Halve calculated walltime and cap at 23 hours to stay within qos=standard (<= 24h) on ARCHER2.
   --foreground  Stay attached to the terminal. By default a run started from a terminal
                 detaches once its run roots exist: it goes on in the background with its
@@ -242,6 +246,7 @@ Options:
 PARSE_HELP_TEXT = """Usage:
   lsmiotool parse <target> [--output-dir <dir>] [--format <csv|json>]
   lsmiotool parse lsmio backends <scale> [--output-dir <dir>] [--format <csv|json>]
+  lsmiotool parse epocpp backends <scale> [--scaling <strong|weak>] [--output-dir <dir>]
   lsmiotool parse ior <scale> [--output-dir <dir>]
 
 Arguments:
@@ -674,6 +679,7 @@ class RunCliParser:
         f_shift: bool = False
         f_repeats: Optional[int] = None
         f_nodes: Optional[List[int]] = None
+        f_scaling: Optional[str] = None
 
         f_idx = 0
         while f_idx < len(f_trailing_tokens):
@@ -699,6 +705,23 @@ class RunCliParser:
                     raise RunCliParseError("Duplicate '--shift' option specified.")
                 f_shift = True
                 f_idx += 1
+            elif f_tok == "--scaling":
+                if f_scaling is not None:
+                    raise RunCliParseError("Duplicate '--scaling' option specified.")
+                if f_idx + 1 >= len(f_trailing_tokens):
+                    raise RunCliParseError("Missing value after '--scaling' option.")
+                f_val = f_trailing_tokens[f_idx + 1]
+                if f_val.startswith("-"):
+                    raise RunCliParseError(
+                        f"Missing valid value after '--scaling' option, got option-like token: {f_val!r}"
+                    )
+                f_norm_scaling = f_val.strip().lower()
+                if f_norm_scaling not in ("strong", "weak"):
+                    raise RunCliParseError(
+                        f"Invalid --scaling value: {f_val!r} (must be 'strong' or 'weak')"
+                    )
+                f_scaling = f_norm_scaling
+                f_idx += 2
             elif f_tok == "--setup":
                 if f_setup_name is not None:
                     raise RunCliParseError("Duplicate '--setup' option specified.")
@@ -840,6 +863,7 @@ class RunCliParser:
                     "--versioned=",
                     "--fast=",
                     "--shift=",
+                    "--scaling=",
                     "--repeats=",
                     "--nodes=",
                 )
@@ -889,6 +913,8 @@ class RunCliParser:
 
         if f_shift and (f_benchmark != "lsmio" or f_mode != "backends"):
             raise RunCliParseError("--shift is supported only for 'lsmio backends'.")
+        if f_scaling is not None and f_benchmark != "epocpp":
+            raise RunCliParseError("--scaling is supported only for 'epocpp backends'.")
 
         # --repeats is the runs of each epocpp arm per combination; an epocpp run's
         # arms come from its backend list, not --setup
@@ -977,6 +1003,7 @@ class RunCliParser:
             f_repeats=f_repeats,
             f_nodes=f_nodes,
             f_shift=f_shift,
+            f_scaling=f_scaling or "strong",
         )
 
 
@@ -994,7 +1021,15 @@ def parseRunArguments(
 class ParseRequest:
     """Immutable parsed and validated parse request."""
 
-    __slots__ = ("m_target", "m_mode", "m_scale", "m_output_dir", "m_format", "_frozen")
+    __slots__ = (
+        "m_target",
+        "m_mode",
+        "m_scale",
+        "m_output_dir",
+        "m_format",
+        "m_scaling",
+        "_frozen",
+    )
 
     def __init__(
         self,
@@ -1003,6 +1038,7 @@ class ParseRequest:
         f_format: str = "csv",
         f_mode: str = "standard",
         f_scale: Optional[str] = None,
+        f_scaling: str = "strong",
     ) -> None:
         if f_output_dir in ("standard", "backends") and f_scale is None:
             f_mode = f_output_dir
@@ -1030,6 +1066,14 @@ class ParseRequest:
         f_norm_format = f_format.strip().lower()
         if f_norm_format not in {"csv", "json"}:
             raise ValueError(f"format must be 'csv' or 'json', got: {f_format!r}")
+        if not isinstance(f_scaling, str) or f_scaling.strip().lower() not in {
+            "strong",
+            "weak",
+        }:
+            raise ValueError(
+                f"scaling must be 'strong' or 'weak', got: {f_scaling!r}"
+            )
+        f_norm_scaling = f_scaling.strip().lower()
 
         super().__setattr__("m_target", f_target.strip())
         super().__setattr__("m_mode", f_mode.strip().lower())
@@ -1042,6 +1086,7 @@ class ParseRequest:
             f_output_dir.strip() if f_output_dir is not None else None,
         )
         super().__setattr__("m_format", f_norm_format)
+        super().__setattr__("m_scaling", f_norm_scaling)
         super().__setattr__("_frozen", True)
 
     def __setattr__(self, f_key: str, f_value: Any) -> None:
@@ -1080,6 +1125,10 @@ class ParseRequest:
     def format(self) -> str:
         return self.m_format
 
+    @property
+    def scaling(self) -> str:
+        return self.m_scaling
+
     def toDict(self) -> Dict[str, Any]:
         f_dict: Dict[str, Any] = {
             "target": self.m_target,
@@ -1090,6 +1139,8 @@ class ParseRequest:
             f_dict["mode"] = self.m_mode
         if self.m_scale is not None:
             f_dict["scale"] = self.m_scale
+        if self.m_scaling != "strong":
+            f_dict["scaling"] = self.m_scaling
         return f_dict
 
     def __repr__(self) -> str:
@@ -1098,7 +1149,8 @@ class ParseRequest:
             f"mode={self.m_mode!r}, "
             f"scale={self.m_scale!r}, "
             f"output_dir={self.m_output_dir!r}, "
-            f"format={self.m_format!r})"
+            f"format={self.m_format!r}, "
+            f"scaling={self.m_scaling!r})"
         )
 
     def __eq__(self, f_other: Any) -> bool:
@@ -1109,6 +1161,7 @@ class ParseRequest:
                 and self.m_scale == f_other.m_scale
                 and self.m_output_dir == f_other.m_output_dir
                 and self.m_format == f_other.m_format
+                and self.m_scaling == f_other.m_scaling
             )
         return False
 
@@ -1254,6 +1307,7 @@ class ParseCliParser:
         f_output_dir: Optional[str] = None
         f_format: str = "csv"
         f_format_seen: bool = False
+        f_scaling: Optional[str] = None
 
         f_idx = 0
         while f_idx < len(f_remaining_tokens):
@@ -1294,6 +1348,27 @@ class ParseCliParser:
                 f_format = f_norm_val
                 f_format_seen = True
                 f_idx += 2
+            elif f_tok == "--scaling":
+                if f_scaling is not None:
+                    raise ParseCliParseError("Duplicate '--scaling' option specified.")
+                if f_idx + 1 >= len(f_remaining_tokens):
+                    raise ParseCliParseError("Missing value after '--scaling' option.")
+                f_val = f_remaining_tokens[f_idx + 1]
+                if f_val.startswith("-"):
+                    raise ParseCliParseError(
+                        f"Missing valid value after '--scaling' option, got option-like token: {f_val!r}"
+                    )
+                f_norm_scaling = f_val.strip().lower()
+                if f_norm_scaling not in ("strong", "weak"):
+                    raise ParseCliParseError(
+                        f"Invalid --scaling value: {f_val!r} (must be 'strong' or 'weak')"
+                    )
+                f_scaling = f_norm_scaling
+                f_idx += 2
+            elif f_tok.startswith("--scaling="):
+                raise ParseCliParseError(
+                    f"Option syntax {f_tok!r} is not supported; use '--scaling <value>' with separated arguments."
+                )
             elif f_tok.startswith("-"):
                 raise ParseCliParseError(f"Unknown option: {f_tok!r}")
             else:
@@ -1301,6 +1376,12 @@ class ParseCliParser:
                     f"Unexpected extra positional argument: {f_tok!r}"
                 )
 
+        if f_scaling is not None and (
+            f_target.lower() != "epocpp" or f_mode != "backends"
+        ):
+            raise ParseCliParseError(
+                "--scaling is supported only for 'parse epocpp backends <scale>'."
+            )
         if f_target.lower() == "ior" and f_mode == "backends" and f_format != "csv":
             raise ParseCliParseError(
                 "'parse ior <scale>' writes ior-report.csv only; "
@@ -1318,6 +1399,7 @@ class ParseCliParser:
             f_scale=f_scale,
             f_output_dir=f_output_dir,
             f_format=f_format,
+            f_scaling=f_scaling or "strong",
         )
 
 

@@ -110,7 +110,9 @@ class SubmissionDispatchError(SchedulerError):
 # -------------------------------------------------------------------------
 
 JOB_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-CORRELATION_TOKEN_PATTERN = re.compile(r"^lm-[0-9a-f]{24}$")
+CORRELATION_TOKEN_PATTERN = re.compile(
+    r"^(?:lm-[0-9a-f]{24}|(?:ior|lmp|lsm|epo)-[obslvc][swhcv]-(?:hdd|ssd)-n[0-9]{3,}-[0-9a-f]{8})$"
+)
 ACCOUNT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 QUEUE_PARTITION_QOS_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+$")
@@ -587,7 +589,8 @@ class SchedulerScriptRenderer:
         if f_strict_token:
             if not CORRELATION_TOKEN_PATTERN.match(f_norm):
                 raise SchedulerScriptError(
-                    f"Job name does not match correlation token format '^lm-[0-9a-f]{{24}}$': {f_name!r}"
+                    f"Job name does not match correlation token format "
+                    f"'{CORRELATION_TOKEN_PATTERN.pattern}': {f_name!r}"
                 )
         else:
             if not JOB_NAME_PATTERN.match(f_norm):

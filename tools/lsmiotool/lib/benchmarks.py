@@ -32,6 +32,7 @@ from abc import ABC, abstractmethod
 from enum import Enum
 import errno
 import hashlib
+import math
 import os
 import re
 import stat
@@ -2055,9 +2056,30 @@ class EpocppAdapter(BenchmarkAdapter):
         "large": "large",
     }
 
+    # Scaling modes and weak-scaling per-rank tile (256x256, nppc=64, 2 species,
+    # 5 dumps -> 384 MiB/rank/dump, K = 3 128 MiB SSTables/dump)
+    SCALING_STRONG: str = "strong"
+    SCALING_WEAK: str = "weak"
+    VALID_SCALINGS: Tuple[str, ...] = (SCALING_STRONG, SCALING_WEAK)
+    DEFAULT_STRONG_NSTEPS: int = 10
+    DEFAULT_STRONG_LENGTH: float = 5.0e5
+    WEAK_TILE_NX: int = 256
+    WEAK_TILE_NY: int = 256
+    WEAK_NPPC: int = 64
+    WEAK_NSTEPS: int = 4
+    WEAK_TILE_LENGTH: float = 5.0e5
+
     TEMPLATE_DIR: str = "epocpp"
     TEMPLATE_NAME: str = "two_stream.deck.in"
-    TEMPLATE_PLACEHOLDERS: Tuple[str, ...] = ("nppc", "nx", "output")
+    TEMPLATE_PLACEHOLDERS: Tuple[str, ...] = (
+        "nppc",
+        "nsteps",
+        "nx",
+        "ny",
+        "output",
+        "x_max",
+        "y_max",
+    )
     DECK_NAME: str = "input.deck"
 
     # The colleagues' output block: data named "data", particle positions and the
@@ -2204,6 +2226,31 @@ class EpocppAdapter(BenchmarkAdapter):
             )
         return f_text
 
+    @classmethod
+    def factorRanks(cls, f_ranks: int) -> Tuple[int, int]:
+        """Return (px, py) with px * py == f_ranks, px >= py >= 1, minimizing px - py."""
+        if isinstance(f_ranks, bool) or not isinstance(f_ranks, int) or f_ranks < 1:
+            raise BenchmarkConfigurationError(
+                f"EPOCpp rank count must be a positive integer, got: {f_ranks!r}"
+            )
+        f_py = math.isqrt(f_ranks)
+        while f_ranks % f_py != 0:
+            f_py -= 1
+        return f_ranks // f_py, f_py
+
+    @classmethod
+    def weakDeckParams(cls, f_ranks: int) -> Dict[str, Any]:
+        """Return the weak-scaled deck parameters for f_ranks MPI ranks."""
+        f_px, f_py = cls.factorRanks(f_ranks)
+        return {
+            "nx": cls.WEAK_TILE_NX * f_px,
+            "ny": cls.WEAK_TILE_NY * f_py,
+            "nppc": cls.WEAK_NPPC,
+            "nsteps": cls.WEAK_NSTEPS,
+            "x_max": cls.WEAK_TILE_LENGTH * f_px,
+            "y_max": cls.WEAK_TILE_LENGTH * f_py,
+        }
+
     def renderDeck(
         self,
         f_template_text: str,
@@ -2211,29 +2258,102 @@ class EpocppAdapter(BenchmarkAdapter):
         f_deck: str = "small",
         f_nx: Optional[int] = None,
         f_nppc: Optional[int] = None,
+        f_ny: Optional[int] = None,
+        f_nsteps: Optional[int] = None,
+        f_x_max: Optional[float] = None,
+        f_y_max: Optional[float] = None,
+        f_scaling: str = "strong",
+        f_ranks: Optional[int] = None,
     ) -> str:
-        """Fill the template for f_setup and the f_deck size; f_nx/f_nppc replace the
-        size's values (tests shrink the grid)."""
-        f_deck = f_deck.strip().lower() if isinstance(f_deck, str) else ""
-        if f_deck not in self.DECK_SIZES:
+        """Fill the template for f_setup and scaling mode; explicit keyword arguments
+        replace the default values (tests shrink the grid)."""
+        f_norm_scaling = f_scaling.strip().lower() if isinstance(f_scaling, str) else ""
+        if f_norm_scaling not in self.VALID_SCALINGS:
             raise BenchmarkConfigurationError(
-                f"Unknown EPOCpp deck size: {f_deck!r}. "
-                f"Allowed: {list(self.DECK_SIZES)}"
+                f"Unknown EPOCpp scaling mode: {f_scaling!r}. "
+                f"Allowed: {list(self.VALID_SCALINGS)}"
             )
-        f_size_nx, f_size_nppc = self.DECK_SIZES[f_deck]
-        f_values = {
-            "nx": f_size_nx if f_nx is None else f_nx,
-            "nppc": f_size_nppc if f_nppc is None else f_nppc,
-        }
-        for f_key, f_value in f_values.items():
+
+        def _validatePositiveInt(f_key: str, f_value: Any) -> int:
             if isinstance(f_value, bool) or not isinstance(f_value, int) or f_value < 1:
                 raise BenchmarkConfigurationError(
                     f"EPOCpp deck {f_key} must be a positive integer, got: {f_value!r}"
                 )
+            return f_value
+
+        def _validatePositiveFloat(f_key: str, f_value: Any) -> str:
+            if (
+                isinstance(f_value, bool)
+                or not isinstance(f_value, (int, float))
+                or not math.isfinite(float(f_value))
+                or float(f_value) <= 0.0
+            ):
+                raise BenchmarkConfigurationError(
+                    f"EPOCpp deck {f_key} must be a positive finite number, got: {f_value!r}"
+                )
+            return f"{float(f_value):g}"
+
+        if f_norm_scaling == self.SCALING_STRONG:
+            f_deck = f_deck.strip().lower() if isinstance(f_deck, str) else ""
+            if f_deck not in self.DECK_SIZES:
+                raise BenchmarkConfigurationError(
+                    f"Unknown EPOCpp deck size: {f_deck!r}. "
+                    f"Allowed: {list(self.DECK_SIZES)}"
+                )
+            f_size_nx, f_size_nppc = self.DECK_SIZES[f_deck]
+            f_sub_nx = _validatePositiveInt("nx", f_size_nx if f_nx is None else f_nx)
+            f_sub_nppc = _validatePositiveInt(
+                "nppc", f_size_nppc if f_nppc is None else f_nppc
+            )
+            f_sub_nsteps = _validatePositiveInt(
+                "nsteps", self.DEFAULT_STRONG_NSTEPS if f_nsteps is None else f_nsteps
+            )
+            f_sub_ny: Any = (
+                "nx" if f_ny is None else _validatePositiveInt("ny", f_ny)
+            )
+            f_sub_x_max = (
+                "5.0e5"
+                if f_x_max is None
+                else _validatePositiveFloat("x_max", f_x_max)
+            )
+            f_sub_y_max = (
+                "x_max"
+                if f_y_max is None
+                else _validatePositiveFloat("y_max", f_y_max)
+            )
+        else:
+            if f_ranks is None:
+                raise BenchmarkConfigurationError(
+                    "EPOCpp weak scaling requires a positive integer f_ranks"
+                )
+            f_base = self.weakDeckParams(f_ranks)
+            f_sub_nx = _validatePositiveInt(
+                "nx", f_base["nx"] if f_nx is None else f_nx
+            )
+            f_sub_ny = _validatePositiveInt(
+                "ny", f_base["ny"] if f_ny is None else f_ny
+            )
+            f_sub_nppc = _validatePositiveInt(
+                "nppc", f_base["nppc"] if f_nppc is None else f_nppc
+            )
+            f_sub_nsteps = _validatePositiveInt(
+                "nsteps", f_base["nsteps"] if f_nsteps is None else f_nsteps
+            )
+            f_sub_x_max = _validatePositiveFloat(
+                "x_max", f_base["x_max"] if f_x_max is None else f_x_max
+            )
+            f_sub_y_max = _validatePositiveFloat(
+                "y_max", f_base["y_max"] if f_y_max is None else f_y_max
+            )
+
         try:
             return string.Template(f_template_text).substitute(
-                nx=f_values["nx"],
-                nppc=f_values["nppc"],
+                nx=f_sub_nx,
+                ny=f_sub_ny,
+                nppc=f_sub_nppc,
+                nsteps=f_sub_nsteps,
+                x_max=f_sub_x_max,
+                y_max=f_sub_y_max,
                 output=self.outputBlock(f_setup),
             )
         except (KeyError, ValueError) as f_exc:

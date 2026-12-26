@@ -200,12 +200,14 @@ def resolveArchiveDest(
     f_explicit: Optional[str] = None,
     f_versioned: bool = False,
     f_target: Optional[str] = None,
+    f_scaling: str = "strong",
 ) -> str:
     """Resolve the archive destination root, mirroring bmtool/include/archive-dest.in.sh.
 
     Layout (destinations under <benchmark_root>/lsmio-archive):
         backends/<scale>   multi-backend intra-allocation runs (mode 'backends')
-        epocpp/<scale>     epocpp runs, one arm per run kind (target 'epocpp')
+        epocpp/<scale>     epocpp runs, one arm per run kind (target 'epocpp';
+                           epocpp/<scale>-weak when f_scaling == 'weak')
         ior/<scale>        ior scaling runs, one arm per IOR setup (target 'ior', mode
                            'backends'; lsmiotool only, bmtool never archived ior)
         variants           variant matrix runs (scale 'variants')
@@ -224,7 +226,8 @@ def resolveArchiveDest(
             relative paths resolve against the benchmark root.
         f_versioned: A --versioned run (scale 'variants' only).
         f_target: Benchmark ('lsmio' when None); 'ior' archives apart from LSMIO, and
-            'epocpp' to epocpp/<scale>.
+            'epocpp' to epocpp/<scale> (or epocpp/<scale>-weak for weak scaling).
+        f_scaling: Scaling mode ('strong' or 'weak'; default 'strong').
 
     Returns:
         Absolute archive destination root.
@@ -247,9 +250,14 @@ def resolveArchiveDest(
     if (f_target or "").strip().lower() == "epocpp":
         # Next to the IOR setups (ior/<scale>), apart from LSMIO's backends
         f_epocpp_root = os.path.join(f_root, "epocpp")
-        return (
-            os.path.join(f_epocpp_root, f_norm_scale) if f_norm_scale else f_epocpp_root
+        if not f_norm_scale:
+            return f_epocpp_root
+        f_scale_dir = (
+            f"{f_norm_scale}-weak"
+            if f_scaling.strip().lower() == "weak"
+            else f_norm_scale
         )
+        return os.path.join(f_epocpp_root, f_scale_dir)
     if f_norm_mode == "backends" and (f_target or "").strip().lower() == "ior":
         return (
             os.path.join(f_root, "ior", f_norm_scale)

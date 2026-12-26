@@ -1,2 +1,3 @@
-- Benchmark: topology-aware read-time shift, global flush, and lsmiotool shift support
-- Benchmark: additional telemetry for epocpp benchmark runs
+- Weak-scaled EPOC++ benchmark mode (`--scaling weak`) in lsmiotool
+- Descriptive `3-2-3-4-8` scheduler job names encoding target, scale/mode, storage, and node count
+- Updated macOS Homebrew install instructions and paper dataset tests

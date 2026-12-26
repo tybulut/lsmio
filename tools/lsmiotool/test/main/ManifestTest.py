@@ -1752,23 +1752,18 @@ class ManifestDocumentContractTest(unittest.TestCase):
     def testManifestDocumentTokenFormatAndDuplicateValidation(self) -> None:
         """Assert invalid token format or duplicate token raises ManifestValidationError (lines 2110, 2114)."""
         # Token format invalid (line 2110; arc [2109, 2110])
+        f_expected_msg = f"is invalid; must match '{RunPlanner.TOKEN_PATTERN.pattern}'"
         with self.assertRaises(ManifestValidationError) as f_ctx:
             ManifestDocument(**self._makeArgs(f_tokens=["invalid-token"]))
-        self.assertIn(
-            "is invalid; must match '^lm-[0-9a-f]{24}$'", str(f_ctx.exception)
-        )
+        self.assertIn(f_expected_msg, str(f_ctx.exception))
 
         with self.assertRaises(ManifestValidationError) as f_ctx:
             ManifestDocument(**self._makeArgs(f_tokens=[12345]))
-        self.assertIn(
-            "is invalid; must match '^lm-[0-9a-f]{24}$'", str(f_ctx.exception)
-        )
+        self.assertIn(f_expected_msg, str(f_ctx.exception))
 
         with self.assertRaises(ManifestValidationError) as f_ctx:
             ManifestDocument(**self._makeArgs(f_tokens=["lm-ZZZZZZZZZZZZZZZZZZZZZZZZ"]))
-        self.assertIn(
-            "is invalid; must match '^lm-[0-9a-f]{24}$'", str(f_ctx.exception)
-        )
+        self.assertIn(f_expected_msg, str(f_ctx.exception))
 
         # Duplicate correlation tokens (line 2114; arc [2113, 2114])
         f_sp2 = list(self.m_valid_doc.scale_points) * 2

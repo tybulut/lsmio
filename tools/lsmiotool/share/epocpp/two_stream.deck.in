@@ -1,7 +1,7 @@
 # EPOCpp two-stream deck for lsmiotool's epocpp workload, from the 2D two-stream
 # decks recommended for the I/O benchmarks (the physics is theirs, unchanged).
-# lsmiotool fills in nx and nppc (the deck size) and the output block (the arm's),
-# with Python string.Template placeholders.
+# lsmiotool fills in the grid/domain/step counts (nx, ny, x_max, y_max, nsteps),
+# nppc, and the output block (the arm's), with Python string.Template placeholders.
 
 begin:constant
   drift_p = 2.5e-24
@@ -12,12 +12,12 @@ end:constant
 
 begin:control
    x_min = 0
-   x_max = 5.0e5
+   x_max = ${x_max}
    y_min = x_min
-   y_max = x_max
+   y_max = ${y_max}
    nx = ${nx}
-   ny = nx
-   nsteps = 10
+   ny = ${ny}
+   nsteps = ${nsteps}
 end:control
 
 begin:boundaries

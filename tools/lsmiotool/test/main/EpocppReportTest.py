@@ -131,6 +131,23 @@ class EpocppRunLogTest(unittest.TestCase):
             epocppreport.deckPayloadBytes(f_adapter.renderDeck(f_template, "NONE")), 0
         )
         self.assertIsNone(epocppreport.deckPayloadBytes("begin:control\nend:control\n"))
+        for f_ranks in (1, 2, 4, 8, 16, 24, 32, 40, 48, 64, 128, 192, 256):
+            with self.subTest(f_ranks=f_ranks):
+                f_payload = epocppreport.deckPayloadBytes(
+                    f_adapter.renderDeck(
+                        f_template, "NATIVE", f_scaling="weak", f_ranks=f_ranks
+                    )
+                )
+                self.assertEqual(f_payload, f_ranks * 2_013_265_920)
+                self.assertEqual(f_payload // f_ranks, 2_013_265_920)
+                self.assertEqual(
+                    epocppreport.deckPayloadBytes(
+                        f_adapter.renderDeck(
+                            f_template, "NONE", f_scaling="weak", f_ranks=f_ranks
+                        )
+                    ),
+                    0,
+                )
 
 
 class EpocppArchiveFixture(unittest.TestCase):
@@ -826,6 +843,68 @@ class EpocppReportTest(EpocppArchiveFixture):
         )
         self.assertIn(epocppreport.COST_REPORT_FILE, f_out.getvalue())
 
+    def testParseEpocppBackendsWeakScalingRegeneratesWeakArchive(self) -> None:
+        from lsmiotool.lib.cli import ParseRequest
+
+        with self.assertRaises(ValueError):
+            ParseRequest("epocpp", f_mode="backends", f_scale="small", f_scaling="bad")
+        with self.assertRaises(ValueError):
+            ParseRequest(
+                "epocpp", f_mode="backends", f_scale="small", f_scaling=123  # type: ignore[arg-type]
+            )
+        f_default = parseParseArguments(["parse", "epocpp", "backends", "small"])
+        self.assertEqual(f_default.scaling, "strong")
+        self.assertNotIn("scaling", f_default.toDict())
+        f_weak = parseParseArguments(
+            ["parse", "epocpp", "backends", "small", "--scaling", "WEAK"]
+        )
+        self.assertEqual(f_weak.scaling, "weak")
+        self.assertEqual(f_weak.toDict()["scaling"], "weak")
+        self.assertNotEqual(f_weak, f_default)
+        self.assertIn("scaling='weak'", repr(f_weak))
+
+        for f_argv in (
+            ["parse", "epocpp", "backends", "small", "--scaling=weak"],
+            ["parse", "epocpp", "backends", "small", "--scaling"],
+            ["parse", "epocpp", "backends", "small", "--scaling", "--format"],
+            ["parse", "epocpp", "backends", "small", "--scaling", "medium"],
+            [
+                "parse",
+                "epocpp",
+                "backends",
+                "small",
+                "--scaling",
+                "strong",
+                "--scaling",
+                "weak",
+            ],
+            ["parse", "lsmio", "backends", "small", "--scaling", "weak"],
+            ["parse", "ior", "small", "--scaling", "weak"],
+        ):
+            with self.subTest(f_argv=f_argv), self.assertRaises(ParseCliParseError):
+                parseParseArguments(f_argv)
+
+        # Regenerate reports in <root>/lsmio-archive/epocpp/small-weak via ParseMain
+        self._standardArchive()
+        f_weak_scale = os.path.join(self.m_dir, "lsmio-archive", "epocpp", "small-weak")
+        os.rename(self.m_scale, f_weak_scale)
+        f_out = io.StringIO()
+        with (
+            patch.object(main.ParseMain, "_benchmarkRoots", return_value=[self.m_dir]),
+            patch("sys.stdout", f_out),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertEqual(main.ParseMain(f_request=f_weak).run(), 0)
+        for f_arm in ("epocpp-baseline", "epocpp-posix", "epocpp-posix-bw"):
+            self.assertTrue(
+                os.path.isfile(
+                    os.path.join(
+                        f_weak_scale, f"outputs-{f_arm}", epocppreport.ARM_REPORT_FILE
+                    )
+                )
+            )
+        self.assertIn(epocppreport.COST_REPORT_FILE, f_out.getvalue())
+
 
 def _phaseLog(f_synchronised: bool = True, f_phases: bool = True) -> str:
     """An EPOC++ --io-benchmark log in the real layout; f_phases False drops the 'Phases:'
@@ -1197,7 +1276,16 @@ class EpocppCommandLineTest(unittest.TestCase):
             "nx = 128\nny = 64\nnppc = 64\nnsteps = 10\n"
             "nstep_snapshot = 1\ndump_first = T\ndump_last = F\nbegin:species\n"
         )
-        self.assertIsNone(epocppreport.deckPayloadBytes(f_rect_deck))
+        self.assertEqual(
+            epocppreport.deckPayloadBytes(f_rect_deck), 1 * 128 * 64 * 64 * 48 * 11
+        )
+        for f_bad_deck in (
+            f_rect_deck.replace("ny = 64", "ny = bad"),
+            f_rect_deck.replace("ny = 64", "ny = 0"),
+            f_rect_deck.replace("nx = 128", "nx = 0"),
+            f_rect_deck.replace("ny = 64\n", ""),
+        ):
+            self.assertIsNone(epocppreport.deckPayloadBytes(f_bad_deck))
         self.assertEqual(epocppreport._dataCheck(None, 1024, False), "unknown")
 
 

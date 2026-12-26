@@ -591,6 +591,72 @@ class RunPlanTest(unittest.TestCase):
                 f_token_source=lambda: "lm-012345",
             )
 
+    def testDescriptiveCorrelationTokensEncodeTargetScaleModeStorageAndNodes(
+        self,
+    ) -> None:
+        """Default tokens use 3-2-3-4-8 format encoding target, scale+mode, storage, and nodes."""
+        f_cases = [
+            (
+                RunRequest("epocpp", "small", f_mode="backends", f_ssd=True, f_scaling="weak"),
+                "epo-sw-ssd-n001-",
+                "epo-sw-ssd-n048-",
+            ),
+            (
+                RunRequest("epocpp", "bake", f_mode="backends", f_scaling="weak", f_nodes=(4,)),
+                "epo-bw-hdd-n004-",
+                "epo-bw-hdd-n004-",
+            ),
+            (
+                RunRequest("epocpp", "small", f_mode="backends", f_ssd=True),
+                "epo-ss-ssd-n001-",
+                "epo-ss-ssd-n048-",
+            ),
+            (
+                RunRequest("lsmio", "large"),
+                "lsm-ls-hdd-n001-",
+                "lsm-ls-hdd-n064-",
+            ),
+            (
+                RunRequest("lsmio", "bake", f_mode="backends", f_shift=True),
+                "lsm-bh-hdd-n001-",
+                "lsm-bh-hdd-n008-",
+            ),
+            (
+                RunRequest("lsmio", "variants", f_ssd=True, f_versioned=True),
+                "lsm-vv-ssd-n008-",
+                "lsm-vv-ssd-n032-",
+            ),
+            (
+                RunRequest("ior", "small", f_ssd=True, f_nodes=(32,)),
+                "ior-sc-ssd-n032-",
+                "ior-sc-ssd-n032-",
+            ),
+            (
+                RunRequest("lmp", "local"),
+                "lmp-os-hdd-n001-",
+                "lmp-os-hdd-n001-",
+            ),
+        ]
+        for f_req, f_first_prefix, f_last_prefix in f_cases:
+            with self.subTest(f_first_prefix=f_first_prefix):
+                f_plan = RunPlanner.createPlan(
+                    f_request=f_req,
+                    f_profile=self.m_viking_profile,
+                )
+                self.assertEqual(len(f_plan.tokens), len(set(f_plan.tokens)))
+                for f_tok in f_plan.tokens:
+                    self.assertEqual(len(f_tok), 24)
+                    self.assertRegex(f_tok, RunPlanner.TOKEN_PATTERN)
+                self.assertTrue(f_plan.tokens[0].startswith(f_first_prefix), f_plan.tokens[0])
+                self.assertTrue(f_plan.tokens[-1].startswith(f_last_prefix), f_plan.tokens[-1])
+
+        self.assertEqual(
+            RunPlanner.makeCorrelationToken(
+                "epocpp", "small", 48, f_ssd=True, f_scaling="weak", f_hex_suffix="a4a9e095"
+            ),
+            "epo-sw-ssd-n048-a4a9e095",
+        )
+
     def testInvalidSetupAndTargetRejection(self) -> None:
         """Assert unknown targets, unknown scales, diagnostic ENV, and mismatched setups are rejected."""
         # Unknown target

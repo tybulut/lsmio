@@ -202,9 +202,41 @@ class EpocppCliTest(unittest.TestCase):
             ["run", "epocpp", "backends", "small", "--repeats", "2", "--repeats", "3"],
             ["run", "lsmio", "backends", "small", "--repeats", "2"],
             ["run", "ior", "small", "--repeats", "2"],
+            ["run", "epocpp", "backends", "small", "--scaling=weak"],
+            ["run", "epocpp", "backends", "small", "--scaling"],
+            ["run", "epocpp", "backends", "small", "--scaling", "--fast"],
+            ["run", "epocpp", "backends", "small", "--scaling", "medium"],
+            [
+                "run",
+                "epocpp",
+                "backends",
+                "small",
+                "--scaling",
+                "strong",
+                "--scaling",
+                "weak",
+            ],
+            ["run", "lsmio", "backends", "small", "--scaling", "weak"],
+            ["run", "ior", "small", "--scaling", "weak"],
+            ["run", "lmp", "small", "--scaling", "weak"],
         ):
             with self.subTest(f_argv=f_argv), self.assertRaises(RunCliParseError):
                 parseRunArguments(f_argv, f_environ={})
+
+    def testScalingOption(self) -> None:
+        f_default = parseRunArguments(["run", "epocpp", "backends", "small"], f_environ={})
+        self.assertEqual(f_default.scaling, "strong")
+        f_strong = parseRunArguments(
+            ["run", "epocpp", "backends", "small", "--scaling", "strong"], f_environ={}
+        )
+        self.assertEqual(f_strong.scaling, "strong")
+        self.assertEqual(f_strong, f_default)
+        f_weak = parseRunArguments(
+            ["run", "epocpp", "backends", "small", "--scaling", "WEAK"], f_environ={}
+        )
+        self.assertEqual(f_weak.scaling, "weak")
+        self.assertNotEqual(f_weak, f_default)
+        self.assertIn("scaling='weak'", repr(f_weak))
 
 
 class EpocppArmsTest(unittest.TestCase):
@@ -538,6 +570,113 @@ class EpocppPlanTest(unittest.TestCase):
             ),
             "/elsewhere",
         )
+        self.assertEqual(
+            resolveArchiveDest(
+                "/bench",
+                "backends",
+                "small",
+                f_target="epocpp",
+                f_scaling="weak",
+            ),
+            "/bench/lsmio-archive/epocpp/small-weak",
+        )
+        self.assertEqual(
+            resolveArchiveDest(
+                "/bench",
+                "backends",
+                "large",
+                "/elsewhere",
+                f_target="epocpp",
+                f_scaling="weak",
+            ),
+            "/elsewhere",
+        )
+        self.assertEqual(
+            resolveArchiveDest(
+                "/bench",
+                "backends",
+                None,
+                f_target="epocpp",
+                f_scaling="weak",
+            ),
+            "/bench/lsmio-archive/epocpp",
+        )
+
+    def testWeakScalingPlanAndManifest(self) -> None:
+        # Invalid RunRequest scaling values
+        for f_bad in (123, True, "", "medium"):
+            with (
+                self.subTest(f_bad=f_bad),
+                self.assertRaises(PlanValidationError),
+            ):
+                RunRequest("epocpp", "small", f_scaling=f_bad)  # type: ignore[arg-type]
+
+        # Non-epocpp target refused in RunPlanner.createPlan
+        with self.assertRaises(PlanValidationError):
+            RunPlanner.createPlan(
+                f_request=RunRequest("lsmio", "small", f_scaling="weak"),
+                f_profile=self.m_viking2,
+                f_run_id_source=lambda: "run-20261018T000000Z-0123456789ab",
+                f_clock=lambda: "2026-10-18T00:00:00Z",
+            )
+
+        # Weak walltimes: 12h on local/bake/small (6h with --fast), 22h on large (11h with --fast)
+        def _hours(f_plan) -> List[str]:
+            return [f_p.walltime for f_p in f_plan.scheduled_points]
+
+        self.assertEqual(
+            _hours(self._plan("local", f_scaling="weak")), ["12:00:00"]
+        )
+        self.assertEqual(
+            _hours(self._plan("bake", f_scaling="weak")), ["12:00:00"] * 4
+        )
+        self.assertEqual(
+            _hours(self._plan("small", f_scaling="weak")), ["12:00:00"] * 9
+        )
+        self.assertEqual(
+            _hours(self._plan("large", f_scaling="weak")), ["22:00:00"] * 5
+        )
+        self.assertEqual(
+            _hours(self._plan("small", f_scaling="weak", f_fast=True)),
+            ["06:00:00"] * 9,
+        )
+        self.assertEqual(
+            _hours(self._plan("large", f_scaling="weak", f_fast=True)),
+            ["11:00:00"] * 5,
+        )
+        f_archer2 = self.m_registry.getProfile("ARCHER2")
+        for f_scale, f_expected_wall in (("small", "12:00:00"), ("large", "22:00:00")):
+            f_plan = self._plan(f_scale, f_profile=f_archer2, f_scaling="weak")
+            self.assertEqual(
+                {f_p.qos for f_p in f_plan.scheduled_points}, {"standard"}
+            )
+            self.assertEqual(
+                {f_p.walltime for f_p in f_plan.scheduled_points}, {f_expected_wall}
+            )
+
+        # Manifest round-trip: strong omits 'scaling', weak emits 'scaling': 'weak'
+        f_strong_text = ManifestSerializer.serialize(self._plan("small"))
+        self.assertNotIn("scaling", json.loads(f_strong_text)["request"])
+        self.assertEqual(
+            ManifestSerializer.deserialize(f_strong_text).request.scaling, "strong"
+        )
+
+        f_weak_plan = self._plan("small", "ADIOS2-BW", f_scaling="WEAK")
+        f_weak_text = ManifestSerializer.serialize(f_weak_plan)
+        self.assertEqual(json.loads(f_weak_text)["request"]["scaling"], "weak")
+        f_weak_doc = ManifestSerializer.deserialize(f_weak_text)
+        self.assertEqual(f_weak_doc.request.scaling, "weak")
+        self.assertEqual(f_weak_doc.request, f_weak_plan.request)
+        self.assertEqual(ManifestSerializer.serialize(f_weak_doc.toRunPlan()), f_weak_text)
+
+        f_bad_doc = json.loads(f_weak_text)
+        for f_bad in (123, True, "medium"):
+            f_bad_doc["request"]["scaling"] = f_bad
+            with (
+                self.subTest(f_bad=f_bad),
+                self.assertRaises(ManifestValidationError),
+            ):
+                ManifestSerializer.deserialize(json.dumps(f_bad_doc))
 
     def testRegistryEpocppIsOptional(self) -> None:
         f_base = {
@@ -814,6 +953,106 @@ class EpocppOrchestrationTest(unittest.TestCase):
         self.assertTrue(
             all(f_r[3] == "posix" and f_r[6] == "0.000000" for f_r in f_cost)
         )
+
+    def testWeakScaledRunPropagatesScalingAndArchivesToWeakDir(self) -> None:
+        f_runner = _EpocppFakeRunner()
+        f_orch = RunOrchestrator(
+            f_profile_resolver=self.m_registry,
+            f_command_runner=f_runner,
+            f_poll_interval=0.01,
+        )
+        f_runner.m_on_submit_callback = self._writeRunOutputs(f_orch, 1)
+        f_orch.execute(
+            parseRunArguments(
+                [
+                    "run",
+                    "epocpp",
+                    "backends",
+                    "bake",
+                    "posix",
+                    "--scaling",
+                    "weak",
+                    "--repeats",
+                    "1",
+                ],
+                f_environ={},
+            ),
+            f_site=self.m_profile,
+            f_worker_executable=self.m_worker_path,
+        )
+        self.assertEqual(f_orch.exitCode, 0)
+        self.assertTrue(f_orch.groupRuns)
+        for f_info in f_orch.groupRuns:
+            with open(f_info["store"].layout.manifestPath, encoding="utf-8") as f_f:
+                f_manifest = json.load(f_f)
+            self.assertEqual(f_manifest["request"]["scaling"], "weak")
+        f_weak_dest = os.path.join(
+            self.m_viking_root_hdd, "lsmio-archive", "epocpp", "bake-weak"
+        )
+        f_strong_dest = os.path.join(
+            self.m_viking_root_hdd, "lsmio-archive", "epocpp", "bake"
+        )
+        self.assertTrue(os.path.isdir(f_weak_dest))
+        self.assertFalse(os.path.exists(f_strong_dest))
+        self.assertEqual(
+            sorted(os.listdir(f_weak_dest)),
+            [
+                "epocpp-cost.csv",
+                "outputs-epocpp-baseline",
+                "outputs-epocpp-posix",
+                "outputs-epocpp-posix-bw",
+            ],
+        )
+
+    def testArchiveGroupRunFallbackUsesWeakDestination(self) -> None:
+        from lsmiotool.lib.archive import ArchiveEngine
+
+        f_runner = _EpocppFakeRunner()
+        f_orch = RunOrchestrator(
+            f_profile_resolver=self.m_registry,
+            f_command_runner=f_runner,
+            f_poll_interval=0.01,
+        )
+        f_runner.m_on_submit_callback = self._writeRunOutputs(f_orch, 1)
+        f_orch.execute(
+            parseRunArguments(
+                [
+                    "run",
+                    "epocpp",
+                    "backends",
+                    "bake",
+                    "posix",
+                    "--scaling",
+                    "weak",
+                    "--repeats",
+                    "1",
+                    "--no-archive",
+                ],
+                f_environ={},
+            ),
+            f_site=self.m_profile,
+            f_worker_executable=self.m_worker_path,
+        )
+        self.assertEqual(f_orch.exitCode, 0)
+        # Strip archive_dest from every arm marker to exercise the fallback path
+        for f_info in f_orch.groupRuns:
+            f_marker_path = os.path.join(
+                f_info["store"].layout.runRoot, ArchiveEngine.ARM_MARKER_FILE
+            )
+            with open(f_marker_path, encoding="utf-8") as f_f:
+                f_marker = json.load(f_f)
+            f_marker.pop("archive_dest", None)
+            with open(f_marker_path, "w", encoding="utf-8") as f_f:
+                json.dump(f_marker, f_f)
+        f_orch.archiveGroupRun(
+            f_orch.groupRuns[0]["store"].layout.runRoot,
+            f_dest_root=None,
+        )
+        f_weak_dest = os.path.join(
+            self.m_viking_root_hdd, "lsmio-archive", "epocpp", "bake-weak"
+        )
+        self.assertTrue(os.path.isdir(f_weak_dest))
+        self.assertIn("epocpp-cost.csv", os.listdir(f_weak_dest))
 
     def testArchiveFromAnArmRunRoot(self) -> None:
         import io

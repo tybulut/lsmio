@@ -61,6 +61,7 @@ from lsmiotool.lib.run import (
     ScheduledPointResources,
 )
 from lsmiotool.lib.scheduler import (
+    CORRELATION_TOKEN_PATTERN,
     JobResult,
     JobSpec,
     PbsSchedulerAdapter,
@@ -1940,18 +1941,23 @@ class SchedulerDomainValidationTest(unittest.TestCase):
         self.assertEqual(
             f_r.validateJobName(" " + f_tok + " ", f_strict_token=True), f_tok
         )
+        self.assertEqual(
+            f_r.validateJobName("epo-sw-ssd-n048-a4a9e095", f_strict_token=True),
+            "epo-sw-ssd-n048-a4a9e095",
+        )
         for f_v in (
             "lm-ABCDEF0123456789ABCDEF01",
             "lm-abc",
             "job-1",
             "lm-abcdef0123456789abcdef012",
+            "epo-sw-ssd-n48-a4a9e095",
         ):
             with self.subTest(f_v=f_v):
                 self.assertEqual(f_r.validateJobName(f_v), f_v)
                 self._assertRaisesMessage(
                     SchedulerScriptError,
                     "Job name does not match correlation token format "
-                    f"'^lm-[0-9a-f]{{24}}$': {f_v!r}",
+                    f"'{CORRELATION_TOKEN_PATTERN.pattern}': {f_v!r}",
                     lambda: f_r.validateJobName(f_v, f_strict_token=True),
                 )
 

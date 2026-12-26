@@ -146,7 +146,9 @@ class ObservationThrottleUnitTest(unittest.TestCase):
 
 
 _RUN_ID = re.compile(r"run-\d{8}T\d{6}Z-[0-9a-f]+")
-_TOKEN = re.compile(r"lm-[0-9a-f]+")
+_TOKEN = re.compile(
+    r"(?:lm-[0-9a-f]+|(?:ior|lmp|lsm|epo)-[obslvc][swhcv]-(?:hdd|ssd)-n[0-9]{3,}-[0-9a-f]{8})"
+)
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z?")
 
 

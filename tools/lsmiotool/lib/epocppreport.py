@@ -268,12 +268,14 @@ def deckPayloadBytes(f_deck: str) -> Optional[int]:
 
     try:
         f_nx = int(_value("nx") or "")
+        f_raw_ny = _value("ny")
+        f_ny = f_nx if f_raw_ny == "nx" else int(f_raw_ny or "")
         f_nppc = int(_value("nppc") or "")
         f_nsteps = int(_value("nsteps") or "")
         f_snapshot = int(_value("nstep_snapshot") or "")
     except ValueError:
         return None
-    if _value("ny") not in ("nx", str(f_nx)):
+    if f_nx < 1 or f_ny < 1:
         return None
     f_first = _value("dump_first") == "T"
     f_last = _value("dump_last") == "T"
@@ -286,7 +288,7 @@ def deckPayloadBytes(f_deck: str) -> Optional[int]:
             + int(f_last and f_nsteps % f_snapshot != 0)
         )
     f_species = len(re.findall(r"^\s*begin:species\s*$", f_deck, re.M))
-    return f_species * f_nx * f_nx * f_nppc * 6 * 8 * f_dumps
+    return f_species * f_nx * f_ny * f_nppc * 6 * 8 * f_dumps
 
 
 def _number(f_value: float, f_digits: int) -> str:

@@ -2127,8 +2127,8 @@ class PaperDataGoldenTest(unittest.TestCase):
                     os.path.join(_REPO_ROOT, "lsmio-data"),
                     f_out,
                 )
-            # 38 earlier synthetic + 28 new synthetic (Viking2 v2 & Archer2) + 30 EPOC++ = 96
-            self.assertEqual(len(f_results), 96)
+            # 38 earlier synthetic + 28 new synthetic (Viking2 v2 & Archer2) + 8 Cirrus (IOR + LSMIO) + 50 EPOC++ = 124
+            self.assertEqual(len(f_results), 124)
             for f_result in f_results:
                 f_name = f_result.spec.output
                 with open(os.path.join(f_out, f_name), "rb") as f_new:
@@ -2139,7 +2139,8 @@ class PaperDataGoldenTest(unittest.TestCase):
         """The paper's HDF5 TSV has four placeholders, the runs that never completed; of
         the later runs, Viking2 - Baking's HDF5 collective has no 8-node run, Archer2's
         SSD LSMIO runs have no 24-node run, Viking2 - Metadata Struggles EPOC++ has no 1- or
-        48-node run, and Viking2 v2 EPOC++ has no 1-node run."""
+        48-node run, Viking2 v2 EPOC++ has no 1-node run, and Viking2 v2 weak-scaled EPOC++
+        has no 48-node run yet."""
         f_paper = os.path.join(_REPO_ROOT, "docs", "paper-journal")
         f_sources = paperdata.loadSources(os.path.join(f_paper, "sources.yaml"))
         with tempfile.TemporaryDirectory() as f_out:
@@ -2180,6 +2181,9 @@ class PaperDataGoldenTest(unittest.TestCase):
             f_expected[f"epocpp/viking2-v2/hdd/bw/epocpp-report-{f_arm}.tsv"] = (
                 wholeNode(1)
             )
+            f_expected[f"epocpp/viking2-v2-weak/hdd/bw/epocpp-report-{f_arm}.tsv"] = (
+                wholeNode(48)
+            )
         for f_arm in ("baseline",) + f_epoc_arms:
             f_expected[
                 f"epocpp/viking2-metadata/hdd/runtime/epocpp-report-{f_arm}.tsv"
@@ -2187,11 +2191,17 @@ class PaperDataGoldenTest(unittest.TestCase):
             f_expected[f"epocpp/viking2-v2/hdd/runtime/epocpp-report-{f_arm}.tsv"] = (
                 wholeNode(1, ("runtime",))
             )
+            f_expected[
+                f"epocpp/viking2-v2-weak/hdd/runtime/epocpp-report-{f_arm}.tsv"
+            ] = wholeNode(48, ("runtime",))
         f_cost_ops = ("adios2", "native", "plugin", "posix")
         f_expected["epocpp/viking2-metadata/hdd/epocpp-cost.tsv"] = wholeNode(
             1, f_cost_ops
         ) + wholeNode(48, f_cost_ops)
         f_expected["epocpp/viking2-v2/hdd/epocpp-cost.tsv"] = wholeNode(1, f_cost_ops)
+        f_expected["epocpp/viking2-v2-weak/hdd/epocpp-cost.tsv"] = wholeNode(
+            48, f_cost_ops
+        )
         self.assertEqual(
             {f_k: sorted(f_v) for f_k, f_v in f_gaps.items()},
             {f_k: sorted(f_v) for f_k, f_v in f_expected.items()},
