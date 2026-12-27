@@ -2128,8 +2128,9 @@ class PaperDataGoldenTest(unittest.TestCase):
                     os.path.join(_REPO_ROOT, "lsmio-data"),
                     f_out,
                 )
-            # 38 earlier synthetic + 28 new synthetic (Viking2 v2 & Archer2) + 8 Cirrus (IOR + LSMIO) + 60 EPOC++ = 134
-            self.assertEqual(len(f_results), 134)
+            # Verify every dataset in sources.yaml is generated (floor: 134 as of Cirrus weak-scaled EPOC++)
+            self.assertEqual(len(f_results), len(f_sources.datasets))
+            self.assertGreaterEqual(len(f_results), 134)
             for f_result in f_results:
                 f_name = f_result.spec.output
                 with open(os.path.join(f_out, f_name), "rb") as f_new:
