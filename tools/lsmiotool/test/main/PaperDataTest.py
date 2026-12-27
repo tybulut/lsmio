@@ -2109,6 +2109,7 @@ class PaperDataReadSeriesTest(unittest.TestCase):
             ("apps", "epocpp.archer2"),
             ("apps", "epocpp.viking2.later"),
             ("apps", "epocpp.viking2.rebuild"),
+            ("apps", "epocpp.cirrus"),
         )
     ),
     "the paper's sources.yaml or the lsmio-data archive is not checked out",
@@ -2127,8 +2128,8 @@ class PaperDataGoldenTest(unittest.TestCase):
                     os.path.join(_REPO_ROOT, "lsmio-data"),
                     f_out,
                 )
-            # 38 earlier synthetic + 28 new synthetic (Viking2 v2 & Archer2) + 8 Cirrus (IOR + LSMIO) + 50 EPOC++ = 124
-            self.assertEqual(len(f_results), 124)
+            # 38 earlier synthetic + 28 new synthetic (Viking2 v2 & Archer2) + 8 Cirrus (IOR + LSMIO) + 60 EPOC++ = 134
+            self.assertEqual(len(f_results), 134)
             for f_result in f_results:
                 f_name = f_result.spec.output
                 with open(os.path.join(f_out, f_name), "rb") as f_new:
