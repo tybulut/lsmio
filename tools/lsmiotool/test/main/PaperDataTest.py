@@ -2102,13 +2102,13 @@ class PaperDataReadSeriesTest(unittest.TestCase):
         os.path.isdir(os.path.join(_REPO_ROOT, "lsmio-data", *f_parts))
         for f_parts in (
             ("synthetic", "viking"),
-            ("synthetic", "viking2.later"),
+            ("synthetic", "viking2.v1"),
             ("synthetic", "viking2.baking"),
-            ("synthetic", "viking2.rebuild"),
+            ("synthetic", "viking2.v2"),
             ("synthetic", "archer2"),
             ("apps", "epocpp.archer2"),
-            ("apps", "epocpp.viking2.later"),
-            ("apps", "epocpp.viking2.rebuild"),
+            ("apps", "epocpp.viking2.v1"),
+            ("apps", "epocpp.viking2.v2"),
             ("apps", "epocpp.cirrus"),
         )
     ),
