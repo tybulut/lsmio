@@ -36,29 +36,34 @@ git clone https://github.com/tybulut/lsmio.git
 
 ### Debian / Ubuntu Linux
 
-Install required compilation toolchain, libraries, and dependencies:
+On **Ubuntu 26.04+** (which ships `libadios2 >= 2.11`, matching `.github/workflows/01-ubuntu-depend-all.yml`), install the toolchain and system libraries:
 
 ```bash
 sudo apt-get update && sudo apt-get install -y \
-  build-essential cmake autoconf automake gdb git \
-  cpplint libbz2-dev libpython3-dev \
-  libkyotocabinet-dev kyotocabinet-utils \
-  libsnappy-dev sqlite3 libsqlite3-dev \
-  texlive-latex-base texlive-font-utils \
-  texlive-latex-extra texlive-science \
-  libchart-gnuplot-perl libpng-dev \
-  libpod-parser-perl libpod-latex-perl \
-  libhdf5-dev libhdf5-mpi-dev libhdf5-mpich-dev libhdf5-openmpi-dev \
+  build-essential cmake git \
   openmpi-bin libopenmpi-dev \
-  libgtest-dev googletest-tools googletest \
-  libgoogle-glog-dev libfmt-dev \
-  libgflags-dev libleveldb-dev librocksdb-dev \
-  libadios2-mpi-c++11-dev libcli11-dev
+  libgoogle-glog-dev libgtest-dev libgflags-dev \
+  libcli11-dev libfmt-dev \
+  libleveldb-dev librocksdb-dev \
+  libadios2-mpi-c++11-dev \
+  python3-dev python3-pytest \
+  python3-numpy python3-matplotlib
+```
+
+On **Ubuntu 24.04** (which ships `libadios2` 2.9.2; LSMIO requires `>= 2.11`, matching `.github/workflows/03-ubuntu-build-all.yml`), install the minimal base packages and let CMake fetch and build the remaining dependencies automatically:
+
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  build-essential cmake git \
+  openmpi-bin libopenmpi-dev \
+  libgflags-dev \
+  python3-dev python3-pytest \
+  python3-numpy python3-matplotlib
 ```
 
 #### Optional Packages:
 ```bash
-sudo apt-get install -y screen vim wget curl rdate rsync
+sudo apt-get install -y gdb screen vim wget curl rsync
 ```
 
 #### Other Dependencies:
@@ -71,7 +76,7 @@ The remaining dependencies are automatically managed via CMake.
 
 ### macOS (Homebrew)
 
-Install required compilation toolchain, libraries, and Python dependencies via [Homebrew](https://brew.sh/):
+Install required compilation toolchain, libraries, and Python dependencies via [Homebrew](https://brew.sh/) (matching `.github/workflows/02-macos-depend-all.yml`, plus optional `hdf5-mpi` and `adios2`):
 
 ```bash
 brew install \
@@ -83,15 +88,28 @@ brew install \
   numpy python-matplotlib
 ```
 
-### HPC Cluster Environment (Rocky Linux / RedHat)
+On Apple Silicon Macs, ensure the linker sees Homebrew's library directory before building:
 
-On HPC systems such as Viking, ARCHER2, or Isambard:
-- **Operating System**: Rocky Linux release 8 / RedHat Enterprise Linux 8.
-- **HPC Modules**: Automatically load required compiler and MPI modules:
+```bash
+export LDFLAGS="-L/opt/homebrew/lib"
+export LIBRARY_PATH="${LIBRARY_PATH}:/opt/homebrew/lib"
+```
+
+### HPC Cluster Environments (Viking / Viking2, ARCHER2, Cirrus, Isambard)
+
+Site profiles are defined in `etc/environments.json` and auto-detected from hostname/groups (or overridden with `LSMIO_ENV`; see the [Tools & Orchestration Guide](tools/README.md#26-environment-profiles-configured-vs-certified)):
+
+- **Supported Clusters**:
+  - **Viking / Viking2** (Rocky Linux / RHEL, Slurm): Lustre storage (`scratch.disk` HDD and `scratch.flash` SSD pool on Viking2; `srun --mpi=pmix`).
+  - **ARCHER2** (HPE Cray EX, Slurm): Lustre `/work` filesystem (`standard` / `long` QoS). Compute nodes cannot mount `/home`; install binaries under `$ARCHER2_WORK_ROOT/usr` (e.g., via `~/src/usr` symlink).
+  - **Cirrus** (HPE Cray EX, Slurm): VAST Data `/epccfs` storage (`"lustre": false`, exclusive whole-node jobs). Compute nodes cannot mount `/home`; install binaries under `$CIRRUS_WORK_ROOT/usr`.
+  - **Isambard** (PBS): `aprun` launcher with fixed walltime per arm.
+- **HPC Modules**: Load the cluster's required compiler, MPI, and toolchain modules:
   ```bash
   ./tools/lsmiotool/lsmiotool load-modules
   ```
-- **Compiler**: Build on clusters with `env CC=gcc CXX=g++ ./build.sh clean install`, so that a system Clang 19 or newer is not picked over the module GCC (lsmio prefers Clang when none is set).
+- **Compiler**: Build on clusters with `env CC=gcc CXX=g++ ./build.sh clean install`, so that a system Clang 19 or newer is not picked over the module GCC (`build.sh` prefers Clang when `CC`/`CXX` are unset).
+- **Slurm Credentials**: On Slurm sites (`viking`, `viking2`, `archer2`, `cirrus`), export `SB_ACCOUNT` and `SB_EMAIL` before invoking `lsmiotool run`.
 - **Custom Dependencies**: Packages listed under `doc/dependencies/` provide standalone installation scripts targeting `$HOME/src` as the default prefix. Dependencies with filenames starting with `9` are optional.
 
 ---
