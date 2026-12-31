@@ -2095,6 +2095,933 @@ class PaperDataReadSeriesTest(unittest.TestCase):
             self.assertIn("malformed row", str(f_ctx.exception))
 
 
+class PaperDataVariantsTest(unittest.TestCase):
+    """variants-raw and variants-summary: discovery, rounding, ordering, and validation."""
+
+    def setUp(self) -> None:
+        self.m_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.m_tmp.cleanup)
+        self.m_dir: str = self.m_tmp.name
+
+    def _writePair(
+        self,
+        f_archive: str,
+        f_variant: str,
+        f_base_rows: List[List[str]],
+        f_run_rows: List[List[str]],
+    ) -> None:
+        writeReport(
+            self.m_dir,
+            os.path.join(f_archive, f"outputs-native-{f_variant}:base"),
+            "lsm-report.csv",
+            f_base_rows,
+        )
+        writeReport(
+            self.m_dir,
+            os.path.join(f_archive, f"outputs-native-{f_variant}:run"),
+            "lsm-report.csv",
+            f_run_rows,
+        )
+
+    def _writeSampleArchive(self) -> None:
+        f_base = [
+            lsmRow("8", 4, "64K", "write", "1024.00", "512.00", "768.00"),
+            lsmRow("8", 4, "64K", "read", "2048.00", "1024.00", "1536.00"),
+            lsmRow("32", 4, "64K", "write", "4096.00", "2048.00", "3072.00"),
+            lsmRow("32", 4, "64K", "read", "8192.00", "4096.00", "6144.00"),
+            lsmRow("8", 4, "1M", "write", "2048.00", "1000.00", "1500.00"),
+            lsmRow("8", 4, "1M", "read", "4096.00", "2000.00", "3000.00"),
+            lsmRow("8", 16, "8M", "write", "5000.00", "2500.00", "3500.00"),
+        ]
+        f_vsort = [
+            lsmRow("8", 4, "64K", "write", "1126.40", "600.00", "900.00"),
+            lsmRow("8", 4, "64K", "read", "2048.00", "1000.00", "1500.00"),
+            lsmRow("32", 4, "64K", "write", "3891.20", "1800.00", "2800.00"),
+            lsmRow("32", 4, "64K", "read", "6144.00", "3000.00", "4500.00"),
+            lsmRow("8", 4, "1M", "write", "2252.80", "1200.00", "1800.00"),
+            lsmRow("8", 4, "1M", "read", "4096.00", "2000.00", "3000.00"),
+            lsmRow("8", 16, "8M", "write", "5500.00", "2700.00", "3800.00"),
+        ]
+        f_btree = [
+            lsmRow("8", 4, "64K", "write", "921.60", "400.00", "700.00"),
+            lsmRow("8", 4, "64K", "read", "1843.20", "900.00", "1400.00"),
+            lsmRow("32", 4, "64K", "write", "4300.80", "2100.00", "3200.00"),
+            lsmRow("32", 4, "64K", "read", "4096.00", "2000.00", "3000.00"),
+            lsmRow("8", 4, "1M", "write", "2048.00", "1000.00", "1500.00"),
+            lsmRow("8", 4, "1M", "read", "4096.00", "2000.00", "3000.00"),
+            lsmRow("8", 16, "8M", "write", "4500.00", "2200.00", "3100.00"),
+        ]
+        self._writePair("arch", "vsort", f_base, f_vsort)
+        self._writePair("arch", "btree", f_base, f_btree)
+
+    def testVariantsRawAndSummaryBuildExpectedRows(self) -> None:
+        self._writeSampleArchive()
+        f_raw = paperdata.buildDataset(
+            DatasetSpec(
+                "raw.tsv",
+                "variants-raw",
+                "arch",
+                f_missing=paperdata.MISSING_ERROR,
+                f_grid=Selection([8, 32], [4], ["64K"], ["write", "read"]),
+                f_variants=[
+                    paperdata.VariantSpec("vsort"),
+                    paperdata.VariantSpec("btree"),
+                ],
+            ),
+            self.m_dir,
+        )
+        self.assertEqual(f_raw.lines[0], "\t".join(paperdata.VARIANTS_RAW_HEADER))
+        # default block (4 rows) + vsort (4 rows) + btree (4 rows)
+        self.assertEqual(len(f_raw.lines), 1 + 12)
+        self.assertEqual(
+            f_raw.lines[1],
+            "default\t8\t4\t64K\twrite\t1024.00\t512.00\t768.00\t1.00\t1024.00\t0.00",
+        )
+        self.assertEqual(
+            f_raw.lines[5],
+            "vsort\t8\t4\t64K\twrite\t1126.40\t600.00\t900.00\t1.10\t1024.00\t10.00",
+        )
+        self.assertEqual(
+            f_raw.lines[9],
+            "btree\t8\t4\t64K\twrite\t921.60\t400.00\t700.00\t0.90\t1024.00\t-10.00",
+        )
+
+        # Summary projects a subset of the same archive without erroring on extra keys
+        f_sum = paperdata.buildDataset(
+            DatasetSpec(
+                "sum.tsv",
+                "variants-summary",
+                "arch",
+                f_missing=paperdata.MISSING_ERROR,
+                f_grid=Selection([8, 32], [4], ["64K"], ["write", "read"]),
+                f_variants=[
+                    paperdata.VariantSpec("vsort", 1),
+                    paperdata.VariantSpec("btree", 2),
+                ],
+            ),
+            self.m_dir,
+        )
+        self.assertEqual(
+            f_sum.lines[0],
+            "ypos\tvariant\tfamily\tw8_64k_pct\tr8_64k_pct\tw32_64k_pct\tr32_64k_pct"
+            "\tw8_64k_gib\tr8_64k_gib\tw32_64k_gib\tr32_64k_gib",
+        )
+        self.assertEqual(
+            f_sum.lines[1],
+            "1\tvsort\t1\t10.00\t0.00\t-5.00\t-25.00\t1.10\t2.00\t3.80\t6.00",
+        )
+        self.assertEqual(
+            f_sum.lines[2],
+            "0\tbtree\t2\t-10.00\t-10.00\t5.00\t-50.00\t0.90\t1.80\t4.20\t4.00",
+        )
+
+    def testVariantsRawDefaultOrderAndNaturalBlockSort(self) -> None:
+        self._writePair(
+            "arch",
+            "zeta",
+            [
+                lsmRow("8", 4, "8M", "write", "1024.00"),
+                lsmRow("8", 4, "64K", "read", "1024.00"),
+                lsmRow("8", 4, "64K", "write", "1024.00"),
+                lsmRow("8", 4, "1M", "write", "1024.00"),
+            ],
+            [
+                lsmRow("8", 4, "8M", "write", "1024.00"),
+                lsmRow("8", 4, "64K", "read", "1024.00"),
+                lsmRow("8", 4, "64K", "write", "1024.00"),
+                lsmRow("8", 4, "1M", "write", "1024.00"),
+            ],
+        )
+        f_raw = paperdata.buildDataset(
+            DatasetSpec(
+                "raw.tsv",
+                "variants-raw",
+                "arch",
+                f_missing=paperdata.MISSING_PLACEHOLDER,
+            ),
+            self.m_dir,
+        )
+        # Natural block order: 64K < 1M < 8M, write before read
+        f_first_four = [tuple(f_line.split("\t")[2:5]) for f_line in f_raw.lines[1:7]]
+        self.assertEqual(
+            f_first_four,
+            [
+                ("4", "64K", "write"),
+                ("4", "64K", "read"),
+                ("4", "1M", "write"),
+                ("4", "1M", "read"),
+                ("4", "8M", "write"),
+                ("4", "8M", "read"),
+            ],
+        )
+        self.assertIn("\tnan\tnan\tnan\tnan\tnan\tnan", f_raw.lines[4])
+
+    def testVariantsDisagreeingBaseReportsAndMissingVariantFail(self) -> None:
+        self._writePair(
+            "arch",
+            "vsort",
+            [lsmRow("8", 4, "64K", "write", "1024.00", "500.00", "700.00")],
+            [lsmRow("8", 4, "64K", "write", "1100.00", "500.00", "700.00")],
+        )
+        self._writePair(
+            "arch",
+            "btree",
+            [lsmRow("8", 4, "64K", "write", "999.00", "500.00", "700.00")],
+            [lsmRow("8", 4, "64K", "write", "1100.00", "500.00", "700.00")],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec("raw.tsv", "variants-raw", "arch"), self.m_dir
+            )
+        self.assertIn("paired :base reports disagree", str(f_ctx.exception))
+
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec(
+                    "raw.tsv",
+                    "variants-raw",
+                    "arch",
+                    f_variants=[paperdata.VariantSpec("missing-var")],
+                ),
+                self.m_dir,
+            )
+        self.assertIn("not found in paired archive", str(f_ctx.exception))
+
+    def testVariantsSummaryPlaceholderAndNonPositiveBase(self) -> None:
+        self._writePair(
+            "arch",
+            "vsort",
+            [lsmRow("8", 4, "64K", "write", "1024.00")],
+            [lsmRow("8", 4, "64K", "write", "1024.00")],
+        )
+        f_sum = paperdata.buildDataset(
+            DatasetSpec(
+                "sum.tsv",
+                "variants-summary",
+                "arch",
+                f_missing=paperdata.MISSING_PLACEHOLDER,
+                f_grid=Selection([8], [4], ["64K"], ["write", "read"]),
+                f_variants=[paperdata.VariantSpec("vsort", 1)],
+            ),
+            self.m_dir,
+        )
+        self.assertEqual(f_sum.lines[1], "0\tvsort\t1\t0.00\tnan\t1.00\tnan")
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec(
+                    "sum.tsv",
+                    "variants-summary",
+                    "arch",
+                    f_missing=paperdata.MISSING_ERROR,
+                    f_grid=Selection([8], [4], ["64K"], ["write", "read"]),
+                    f_variants=[paperdata.VariantSpec("vsort", 1)],
+                ),
+                self.m_dir,
+            )
+        self.assertIn("no :run run for variant 'vsort'", str(f_ctx.exception))
+
+        self._writePair(
+            "zero",
+            "vsort",
+            [lsmRow("8", 4, "64K", "write", "0.00")],
+            [lsmRow("8", 4, "64K", "write", "100.00")],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec("raw.tsv", "variants-raw", "zero"), self.m_dir
+            )
+        self.assertIn("non-positive Max", str(f_ctx.exception))
+
+    @unittest.skipUnless(_HAVE_YAML, _NO_YAML)
+    def testVariantsSchemaValidation(self) -> None:
+        def loadDoc(f_doc: Dict[str, Any]) -> paperdata.PaperSources:
+            f_path = os.path.join(self.m_dir, "sources.yaml")
+            with open(f_path, "w") as f_file:
+                yaml.safe_dump(f_doc, f_file)
+            return paperdata.loadSources(f_path)
+
+        # Shared YAML anchor: variants-raw accepts {name, family} objects
+        f_doc = {
+            "schema": 1,
+            "datasets": [
+                {
+                    "output": "raw.tsv",
+                    "kind": "variants-raw",
+                    "source": "arch",
+                    "variants": [{"name": "vsort", "family": 1}, "btree"],
+                },
+                {
+                    "output": "sum.tsv",
+                    "kind": "variants-summary",
+                    "source": "arch",
+                    "grid": {
+                        "nodes": [8],
+                        "stripes": [4],
+                        "block_sizes": ["64K"],
+                        "ops": ["write"],
+                    },
+                    "variants": [{"name": "vsort", "family": 1}],
+                },
+            ],
+        }
+        f_sources = loadDoc(f_doc)
+        self.assertEqual(len(f_sources.datasets), 2)
+
+        f_cases = [
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "l.tsv",
+                            "kind": "lsmio",
+                            "source": "a",
+                            "variants": ["vsort"],
+                        }
+                    ],
+                },
+                "variants-raw and variants-summary datasets only",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "s.tsv",
+                            "kind": "variants-summary",
+                            "source": "a",
+                            "grid": {
+                                "nodes": [8],
+                                "stripes": [4],
+                                "block_sizes": ["64K"],
+                                "ops": ["write"],
+                            },
+                        }
+                    ],
+                },
+                "variants is required",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "variants": ["vsort", "vsort"],
+                        }
+                    ],
+                },
+                "duplicate variant",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "s.tsv",
+                            "kind": "variants-summary",
+                            "source": "a",
+                            "grid": {
+                                "nodes": [8],
+                                "stripes": [4, 16],
+                                "block_sizes": ["64K"],
+                                "ops": ["write"],
+                            },
+                            "variants": [{"name": "vsort", "family": 1}],
+                        }
+                    ],
+                },
+                "exactly 1 stripe count",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "s.tsv",
+                            "kind": "variants-summary",
+                            "source": "a",
+                            "grid": {
+                                "nodes": [8],
+                                "stripes": [4],
+                                "block_sizes": ["64K"],
+                                "ops": ["write"],
+                            },
+                            "variants": [{"name": "vsort", "family": True}],
+                        }
+                    ],
+                },
+                "'family' must be an integer",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "stitch": [{"source": "b"}],
+                        }
+                    ],
+                },
+                "stitch is not supported",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "placeholders": [{"copy_from_node": 1}],
+                        }
+                    ],
+                },
+                "placeholders are not supported",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "cut_short": "rebuild",
+                        }
+                    ],
+                },
+                "cut_short 'rebuild' applies to ior datasets only",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {"output": "r.tsv", "kind": "variants-raw", "source": "a"}
+                    ],
+                    "figures": [
+                        {
+                            "file": "f.pdf",
+                            "title": "T",
+                            "y_label": "Y",
+                            "series": [
+                                {
+                                    "label": "S",
+                                    "dataset": "r.tsv",
+                                    "stripes": 4,
+                                    "block_size": "64K",
+                                    "op": "write",
+                                }
+                            ],
+                        }
+                    ],
+                },
+                "cannot be referenced by figures",
+            ),
+        ]
+        for f_bad, f_msg in f_cases:
+            with self.subTest(msg=f_msg):
+                with self.assertRaises(PaperDataError) as f_ctx:
+                    loadDoc(f_bad)
+                self.assertIn(f_msg, str(f_ctx.exception))
+
+        # Extra schema checks: fill: zero, explicit variants: null, reserved 'default',
+        # grid duplicates/empties/collisions, invalid variants entries, missing summary selectors
+        f_extra_cases = [
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "fill": "zero",
+                        }
+                    ],
+                },
+                "fill 'zero' is not supported for variants-raw",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "s.tsv",
+                            "kind": "variants-summary",
+                            "source": "a",
+                            "fill": "zero",
+                            "grid": {
+                                "nodes": [8],
+                                "stripes": [4],
+                                "block_sizes": ["64K"],
+                                "ops": ["write"],
+                            },
+                            "variants": [{"name": "vsort", "family": 1}],
+                        }
+                    ],
+                },
+                "fill 'zero' is not supported for variants-summary",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "l.tsv",
+                            "kind": "lsmio",
+                            "source": "a",
+                            "variants": None,
+                        }
+                    ],
+                },
+                "variants-raw and variants-summary datasets only",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "variants": ["default"],
+                        }
+                    ],
+                },
+                "variant name 'default' is reserved",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "variants": [],
+                        }
+                    ],
+                },
+                "must be a non-empty list",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "variants": [""],
+                        }
+                    ],
+                },
+                "must be a non-empty string",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "variants": [{"name": "vsort", "family": "bad"}],
+                        }
+                    ],
+                },
+                "'family' must be an integer",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "variants": [123],
+                        }
+                    ],
+                },
+                "a non-empty string or an object",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "s.tsv",
+                            "kind": "variants-summary",
+                            "source": "a",
+                            "grid": {
+                                "nodes": [8],
+                                "stripes": [4],
+                                "block_sizes": ["64K"],
+                                "ops": ["write"],
+                            },
+                            "variants": ["vsort"],
+                        }
+                    ],
+                },
+                "must be an object",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "grid": {"ops": [""]},
+                        }
+                    ],
+                },
+                "must be non-empty strings",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "r.tsv",
+                            "kind": "variants-raw",
+                            "source": "a",
+                            "grid": {"nodes": [8, 8]},
+                        }
+                    ],
+                },
+                "contains duplicate entries",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "s.tsv",
+                            "kind": "variants-summary",
+                            "source": "a",
+                            "grid": {
+                                "nodes": [8],
+                                "stripes": [4],
+                                "block_sizes": ["64K"],
+                                "ops": ["read", "read-shifted"],
+                            },
+                            "variants": [{"name": "vsort", "family": 1}],
+                        }
+                    ],
+                },
+                "column name collision",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "s.tsv",
+                            "kind": "variants-summary",
+                            "source": "a",
+                            "grid": {
+                                "nodes": [8],
+                                "stripes": [4],
+                                "block_sizes": ["64K", "64k"],
+                                "ops": ["write"],
+                            },
+                            "variants": [{"name": "vsort", "family": 1}],
+                        }
+                    ],
+                },
+                "column name collision",
+            ),
+            (
+                {
+                    "schema": 1,
+                    "datasets": [
+                        {
+                            "output": "s.tsv",
+                            "kind": "variants-summary",
+                            "source": "a",
+                            "grid": {
+                                "stripes": [4],
+                                "block_sizes": ["64K"],
+                                "ops": ["write"],
+                            },
+                            "variants": [{"name": "vsort", "family": 1}],
+                        }
+                    ],
+                },
+                "must specify non-empty 'nodes'",
+            ),
+        ]
+        for f_bad, f_msg in f_extra_cases:
+            with self.subTest(msg=f_msg):
+                with self.assertRaises(PaperDataError) as f_ctx:
+                    loadDoc(f_bad)
+                self.assertIn(f_msg, str(f_ctx.exception))
+
+    def testVariantsFailedRunsPartialEmptyAndNonNumericCells(self) -> None:
+        # All-empty measurement row (Max, Min, Mean all "")
+        self._writePair(
+            "emp",
+            "vsort",
+            [lsmRow("8", 4, "64K", "write", "", "", "")],
+            [lsmRow("8", 4, "64K", "write", "100.00", "50.00", "75.00")],
+        )
+        f_raw = paperdata.buildDataset(
+            DatasetSpec(
+                "raw.tsv",
+                "variants-raw",
+                "emp",
+                f_missing=paperdata.MISSING_PLACEHOLDER,
+            ),
+            self.m_dir,
+        )
+        self.assertEqual(f_raw.empty, [(8, 4, "64K", "write")])
+        self.assertEqual(
+            f_raw.lines[1], "default\t8\t4\t64K\twrite\tnan\tnan\tnan\tnan\tnan\tnan"
+        )
+        self.assertEqual(
+            f_raw.lines[2], "vsort\t8\t4\t64K\twrite\tnan\tnan\tnan\tnan\tnan\tnan"
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec(
+                    "raw.tsv",
+                    "variants-raw",
+                    "emp",
+                    f_missing=paperdata.MISSING_ERROR,
+                ),
+                self.m_dir,
+            )
+        self.assertIn("has no data", str(f_ctx.exception))
+
+        f_sum = paperdata.buildDataset(
+            DatasetSpec(
+                "sum.tsv",
+                "variants-summary",
+                "emp",
+                f_missing=paperdata.MISSING_PLACEHOLDER,
+                f_grid=Selection([8], [4], ["64K"], ["write"]),
+                f_variants=[paperdata.VariantSpec("vsort", 1)],
+            ),
+            self.m_dir,
+        )
+        self.assertEqual(f_sum.empty, [(8, 4, "64K", "write")])
+        self.assertEqual(f_sum.lines[1], "0\tvsort\t1\tnan\tnan")
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec(
+                    "sum.tsv",
+                    "variants-summary",
+                    "emp",
+                    f_missing=paperdata.MISSING_ERROR,
+                    f_grid=Selection([8], [4], ["64K"], ["write"]),
+                    f_variants=[paperdata.VariantSpec("vsort", 1)],
+                ),
+                self.m_dir,
+            )
+        self.assertIn("has no data", str(f_ctx.exception))
+
+        # :run empty with valid :base under missing: error
+        self._writePair(
+            "emp_run",
+            "vsort",
+            [lsmRow("8", 4, "64K", "write", "1024.00", "500.00", "700.00")],
+            [lsmRow("8", 4, "64K", "write", "", "", "")],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec(
+                    "raw.tsv",
+                    "variants-raw",
+                    "emp_run",
+                    f_missing=paperdata.MISSING_ERROR,
+                ),
+                self.m_dir,
+            )
+        self.assertIn(":run run for variant 'vsort'", str(f_ctx.exception))
+
+        # Partial-empty row always errors
+        self._writePair(
+            "part",
+            "vsort",
+            [lsmRow("8", 4, "64K", "write", "100.00", "", "50.00")],
+            [lsmRow("8", 4, "64K", "write", "100.00", "50.00", "75.00")],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec("raw.tsv", "variants-raw", "part"), self.m_dir
+            )
+        self.assertIn("only some of its measurements", str(f_ctx.exception))
+
+        # Non-numeric / non-finite cells always error
+        for f_bad in ("abc", "nan", "inf"):
+            self._writePair(
+                f"bad_{f_bad}",
+                "vsort",
+                [lsmRow("8", 4, "64K", "write", f_bad, "1", "1")],
+                [lsmRow("8", 4, "64K", "write", "1", "1", "1")],
+            )
+            with self.subTest(bad=f_bad), self.assertRaises(PaperDataError):
+                paperdata.buildDataset(
+                    DatasetSpec("raw.tsv", "variants-raw", f"bad_{f_bad}"),
+                    self.m_dir,
+                )
+
+    def testVariantsHelpersDiscoveryAndDirectSpecErrors(self) -> None:
+        # _blockSizeBytes: raw positive bytes, zero/negative, invalid
+        self.assertEqual(paperdata._blockSizeBytes("4096"), 4096)
+        self.assertEqual(paperdata._blockSizeBytes("64K"), 65536)
+        for f_bad in ("0", "0K", "-64K", "abc"):
+            with self.subTest(bs=f_bad), self.assertRaises(PaperDataError):
+                paperdata._blockSizeBytes(f_bad)
+
+        # _decimalValue and _quantizeTwo error paths
+        with self.assertRaises(PaperDataError):
+            paperdata._decimalValue("abc", "test")
+        with self.assertRaises(PaperDataError):
+            paperdata._decimalValue("", "test")
+        with self.assertRaises(PaperDataError):
+            paperdata._quantizeTwo(paperdata.Decimal("1e30"))
+
+        # _variantMetrics short row
+        with self.assertRaises(PaperDataError):
+            paperdata._variantMetrics(["8", "4", "64K", "write", "1"], "short")
+
+        # Missing source directory
+        with self.assertRaises(PaperDataError):
+            paperdata._discoverVariantPairs(
+                os.path.join(self.m_dir, "missing_src"), "raw.tsv"
+            )
+
+        # Non-variant files/dirs, missing lsm-report.csv, and no paired dirs
+        f_empty_arch = os.path.join(self.m_dir, "empty_arch")
+        os.makedirs(os.path.join(f_empty_arch, "random-dir"))
+        os.makedirs(os.path.join(f_empty_arch, "outputs-native-vsort:base"))
+        with open(os.path.join(f_empty_arch, "note.txt"), "w") as f_f:
+            f_f.write("ignore")
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata._discoverVariantPairs(f_empty_arch, "raw.tsv")
+        self.assertIn("no paired variant directories", str(f_ctx.exception))
+
+        # Reserved 'default' paired archive
+        f_def_arch = os.path.join(self.m_dir, "def_arch")
+        writeReport(
+            self.m_dir,
+            os.path.join("def_arch", "outputs-native:base"),
+            "lsm-report.csv",
+            [lsmRow("8", 4, "64K", "write", "100")],
+        )
+        writeReport(
+            self.m_dir,
+            os.path.join("def_arch", "outputs-native:run"),
+            "lsm-report.csv",
+            [lsmRow("8", 4, "64K", "write", "100")],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata._discoverVariantPairs(f_def_arch, "raw.tsv")
+        self.assertIn("reserved variant name 'default'", str(f_ctx.exception))
+
+        # Duplicate paired archive for same variant (collision -1)
+        self._writePair(
+            "dup_arch",
+            "vsort",
+            [lsmRow("8", 4, "64K", "write", "100")],
+            [lsmRow("8", 4, "64K", "write", "100")],
+        )
+        writeReport(
+            self.m_dir,
+            os.path.join("dup_arch", "outputs-native-vsort:base-1"),
+            "lsm-report.csv",
+            [lsmRow("8", 4, "64K", "write", "100")],
+        )
+        writeReport(
+            self.m_dir,
+            os.path.join("dup_arch", "outputs-native-vsort:run-1"),
+            "lsm-report.csv",
+            [lsmRow("8", 4, "64K", "write", "100")],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata._discoverVariantPairs(
+                os.path.join(self.m_dir, "dup_arch"), "raw.tsv"
+            )
+        self.assertIn("multiple paired archives", str(f_ctx.exception))
+
+        # Direct DatasetSpec error paths: missing :base/:run under missing: error,
+        # missing variants on variants-summary, non-positive :base Max in variants-summary
+        self._writePair(
+            "miss_raw",
+            "vsort",
+            [lsmRow("8", 4, "64K", "write", "100")],
+            [lsmRow("8", 4, "64K", "write", "100")],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec(
+                    "raw.tsv",
+                    "variants-raw",
+                    "miss_raw",
+                    f_missing=paperdata.MISSING_ERROR,
+                    f_grid=Selection([8], [4], ["64K"], ["write", "read"]),
+                ),
+                self.m_dir,
+            )
+        self.assertIn("no :base run", str(f_ctx.exception))
+
+        self._writePair(
+            "miss_run_only",
+            "vsort",
+            [
+                lsmRow("8", 4, "64K", "write", "100"),
+                lsmRow("8", 4, "64K", "read", "100"),
+            ],
+            [lsmRow("8", 4, "64K", "write", "100")],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec(
+                    "raw.tsv",
+                    "variants-raw",
+                    "miss_run_only",
+                    f_missing=paperdata.MISSING_ERROR,
+                    f_grid=Selection([8], [4], ["64K"], ["write", "read"]),
+                ),
+                self.m_dir,
+            )
+        self.assertIn("no :run run", str(f_ctx.exception))
+
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec("sum.tsv", "variants-summary", "miss_raw"), self.m_dir
+            )
+        self.assertIn("variants is required", str(f_ctx.exception))
+
+        self._writePair(
+            "zero_sum",
+            "vsort",
+            [lsmRow("8", 4, "64K", "write", "0.00")],
+            [lsmRow("8", 4, "64K", "write", "100.00")],
+        )
+        with self.assertRaises(PaperDataError) as f_ctx:
+            paperdata.buildDataset(
+                DatasetSpec(
+                    "sum.tsv",
+                    "variants-summary",
+                    "zero_sum",
+                    f_grid=Selection([8], [4], ["64K"], ["write"]),
+                    f_variants=[paperdata.VariantSpec("vsort", 1)],
+                ),
+                self.m_dir,
+            )
+        self.assertIn("non-positive Max", str(f_ctx.exception))
+
+
 @unittest.skipUnless(_HAVE_YAML, _NO_YAML)
 @unittest.skipUnless(
     os.path.isfile(os.path.join(_REPO_ROOT, "docs", "paper-journal", "sources.yaml"))
@@ -2128,9 +3055,9 @@ class PaperDataGoldenTest(unittest.TestCase):
                     os.path.join(_REPO_ROOT, "lsmio-data"),
                     f_out,
                 )
-            # Verify every dataset in sources.yaml is generated (floor: 134 as of Cirrus weak-scaled EPOC++)
+            # Verify every dataset in sources.yaml is generated (floor: 156 as of Viking2 v2 variants-hdd)
             self.assertEqual(len(f_results), len(f_sources.datasets))
-            self.assertGreaterEqual(len(f_results), 134)
+            self.assertGreaterEqual(len(f_results), 156)
             for f_result in f_results:
                 f_name = f_result.spec.output
                 with open(os.path.join(f_out, f_name), "rb") as f_new:

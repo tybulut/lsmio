@@ -41,7 +41,7 @@ sources.yaml (schema 1):
     grid: {nodes: [1, 2, 4], stripes: [4, 16]}         # optional; also per dataset
     datasets:
       - output: hdd/ior/ior-report-base.tsv            # relative to the output dir
-        kind: ior                                      # ior, lsmio, epocpp-bw, epocpp-runtime or epocpp-cost
+        kind: ior                                      # ior, lsmio, epocpp-bw, epocpp-runtime, epocpp-cost, variants-raw or variants-summary
         source: synthetic/viking/ior-hdd/small/output-ior-reverse  # relative to the data dir
         stitch:                                        # optional
           - {source: synthetic/viking/lsmio-hdd/small/output-adios-2,
@@ -150,6 +150,19 @@ EPOCPP_COST_HEADER: List[str] = [
     "BaselineBestRuntime",
     "IOCost",
 ]
+VARIANTS_RAW_HEADER: List[str] = [
+    "Variant",
+    "Concurrency",
+    "Replication",
+    "BlockSize",
+    "Access",
+    "Max(MiB/s)",
+    "Min(MiB/s)",
+    "Mean(MiB/s)",
+    "Max(GiB/s)",
+    "BaseMax(MiB/s)",
+    "MaxDeltaPct",
+]
 
 # Per kind: the report file name in a source directory, the TSV header, the columns
 # [first, last] that must be numbers and are written with fixed decimals (precision "0.01"
@@ -237,7 +250,39 @@ KINDS: Dict[str, Dict[str, Any]] = {
         "series_ops": ("adios2", "native", "plugin", "posix"),
         "series_y": 6,
     },
+    "variants-raw": {
+        "report": "lsm-report.csv",
+        "header": VARIANTS_RAW_HEADER,
+        "decimals": None,
+        "precision": "0.01",
+        "optional_decimals": None,
+        "optional_integers": None,
+        "measured": None,
+        "nan_extra": None,
+        "zeroed": None,
+        "integer": None,
+        "min_width": len(VARIANTS_RAW_HEADER),
+        "series_ops": (),
+        "series_y": None,
+    },
+    "variants-summary": {
+        "report": "lsm-report.csv",
+        "header": [],
+        "decimals": None,
+        "precision": "0.01",
+        "optional_decimals": None,
+        "optional_integers": None,
+        "measured": None,
+        "nan_extra": None,
+        "zeroed": None,
+        "integer": None,
+        "min_width": 0,
+        "series_ops": (),
+        "series_y": None,
+    },
 }
+
+_VARIANTS_KINDS = ("variants-raw", "variants-summary")
 
 MISSING_PLACEHOLDER = "placeholder"
 MISSING_ERROR = "error"
@@ -261,6 +306,7 @@ _DATASET_FIELDS = (
     "fill",
     "placeholders",
     "cut_short",
+    "variants",
 )
 # An IOR output file: out-<setup>[-c]-<stripes>-<block size>-<date>-<host>-0.txt[.2], or
 # as the first Viking runs named it, out-<date>-<host>-0-<stripes>-<block size>.txt[.2]
@@ -323,6 +369,14 @@ class PlaceholderRule:
         self.copy_from_node: int = f_copy_from_node
 
 
+class VariantSpec:
+    """One variant listed in a variants-raw or variants-summary dataset."""
+
+    def __init__(self, f_name: str, f_family: Optional[int] = None) -> None:
+        self.name: str = f_name
+        self.family: Optional[int] = f_family
+
+
 class DatasetSpec:
     """One TSV: where its rows come from, which rows it must have and how missing runs
     are shown. A grid selector that is None takes its values from the report."""
@@ -338,6 +392,7 @@ class DatasetSpec:
         f_grid: Optional[Selection] = None,
         f_fill: str = FILL_NAN,
         f_cut_short: str = CUT_SHORT_KEEP,
+        f_variants: Optional[Sequence[VariantSpec]] = None,
     ) -> None:
         self.output: str = f_output
         self.kind: str = f_kind
@@ -348,6 +403,9 @@ class DatasetSpec:
         self.grid: Selection = f_grid if f_grid is not None else Selection()
         self.fill: str = f_fill
         self.cut_short: str = f_cut_short
+        self.variants: Optional[List[VariantSpec]] = (
+            list(f_variants) if f_variants is not None else None
+        )
 
 
 class SeriesSpec:
@@ -484,6 +542,103 @@ def _parseGrid(f_obj: Any, f_where: str) -> Selection:
     return f_grid
 
 
+def _validateVariantGrid(f_grid: Selection, f_where: str, f_kind: str) -> None:
+    """Validate grid selectors for variants-raw and variants-summary datasets."""
+    for f_sel_name in _SELECTORS:
+        f_vals = getattr(f_grid, f_sel_name)
+        if f_vals is None:
+            continue
+        if f_sel_name in ("block_sizes", "ops") and any(
+            not f_item for f_item in f_vals
+        ):
+            raise PaperDataError(
+                f"{f_where}: grid.{f_sel_name} entries must be non-empty strings"
+            )
+        if len(set(f_vals)) != len(f_vals):
+            raise PaperDataError(
+                f"{f_where}: grid.{f_sel_name} contains duplicate entries"
+            )
+    if f_kind == "variants-summary":
+        if f_grid.stripes is None or len(f_grid.stripes) != 1:
+            raise PaperDataError(
+                f"{f_where}: variants-summary grid must specify exactly 1 stripe count"
+            )
+        for f_sel_name in ("nodes", "block_sizes", "ops"):
+            if not getattr(f_grid, f_sel_name):
+                raise PaperDataError(
+                    f"{f_where}: variants-summary grid must specify non-empty '{f_sel_name}'"
+                )
+        f_seen_cols = set()
+        for f_b in f_grid.block_sizes:
+            for f_n in f_grid.nodes:
+                for f_o in f_grid.ops:
+                    for f_suffix in ("pct", "gib"):
+                        f_col = f"{f_o[0]}{f_n}_{f_b.lower()}_{f_suffix}"
+                        if f_col in f_seen_cols:
+                            raise PaperDataError(
+                                f"{f_where}: variants-summary derived column name "
+                                f"collision '{f_col}'"
+                            )
+                        f_seen_cols.add(f_col)
+
+
+def _parseVariants(
+    f_value: Any, f_where: str, f_kind: str, f_present: bool = False
+) -> Optional[List[VariantSpec]]:
+    """Parse the 'variants' list of a variants-raw or variants-summary dataset."""
+    if f_kind not in _VARIANTS_KINDS:
+        if f_present or f_value is not None:
+            raise PaperDataError(
+                f"{f_where}: variants apply to variants-raw and variants-summary datasets only"
+            )
+        return None
+    if f_value is None:
+        if f_kind == "variants-summary":
+            raise PaperDataError(
+                f"{f_where}: variants is required for variants-summary datasets"
+            )
+        return None
+    if not isinstance(f_value, list) or not f_value:
+        raise PaperDataError(f"{f_where}.variants must be a non-empty list")
+    f_out: List[VariantSpec] = []
+    f_seen = set()
+    for f_pos, f_item in enumerate(f_value):
+        f_item_where = f"{f_where}.variants[{f_pos}]"
+        if f_kind == "variants-raw" and isinstance(f_item, str):
+            if not f_item:
+                raise PaperDataError(f"{f_item_where} must be a non-empty string")
+            f_name = f_item
+            f_family: Optional[int] = None
+        elif isinstance(f_item, dict):
+            _checkFields(f_item, ("name", "family"), f_item_where)
+            f_name = _requireString(f_item, "name", f_item_where)
+            f_raw_family = f_item.get("family")
+            if f_kind == "variants-summary":
+                if isinstance(f_raw_family, bool) or not isinstance(f_raw_family, int):
+                    raise PaperDataError(f"{f_item_where}: 'family' must be an integer")
+                f_family = f_raw_family
+            else:
+                if f_raw_family is not None and (
+                    isinstance(f_raw_family, bool) or not isinstance(f_raw_family, int)
+                ):
+                    raise PaperDataError(f"{f_item_where}: 'family' must be an integer")
+                f_family = f_raw_family
+        else:
+            f_expected = (
+                "a non-empty string or an object"
+                if f_kind == "variants-raw"
+                else "an object"
+            )
+            raise PaperDataError(f"{f_item_where} must be {f_expected}")
+        if f_name == "default":
+            raise PaperDataError(f"{f_item_where}: variant name 'default' is reserved")
+        if f_name in f_seen:
+            raise PaperDataError(f"{f_item_where}: duplicate variant '{f_name}'")
+        f_seen.add(f_name)
+        f_out.append(VariantSpec(f_name, f_family))
+    return f_out
+
+
 def _parseDataset(f_obj: Any, f_index: int, f_default_grid: Selection) -> DatasetSpec:
     f_where = f"datasets[{f_index}]"
     if not isinstance(f_obj, dict):
@@ -529,11 +684,23 @@ def _parseDataset(f_obj: Any, f_index: int, f_default_grid: Selection) -> Datase
             f"{f_where}: fill {f_fill!r} must be '{FILL_NAN}' or '{FILL_ZERO}'"
         )
     if f_placeholders and f_kind != "ior":
+        if f_kind in _VARIANTS_KINDS:
+            raise PaperDataError(
+                f"{f_where}: placeholders are not supported for {f_kind} datasets"
+            )
         raise PaperDataError(f"{f_where}: placeholders apply to ior datasets only")
+    if f_stitch and f_kind in _VARIANTS_KINDS:
+        raise PaperDataError(
+            f"{f_where}: stitch is not supported for {f_kind} datasets"
+        )
     if f_placeholders and f_fill != FILL_ZERO:
         raise PaperDataError(
             f"{f_where}: placeholders rules copy settings into zero-filled rows; they need "
             f"fill '{FILL_ZERO}'"
+        )
+    if f_kind in _VARIANTS_KINDS and f_fill == FILL_ZERO:
+        raise PaperDataError(
+            f"{f_where}: fill '{FILL_ZERO}' is not supported for {f_kind} datasets"
         )
     f_cut_short = f_obj.get("cut_short", CUT_SHORT_KEEP)
     if f_cut_short not in (CUT_SHORT_KEEP, CUT_SHORT_REBUILD):
@@ -545,9 +712,14 @@ def _parseDataset(f_obj: Any, f_index: int, f_default_grid: Selection) -> Datase
         raise PaperDataError(
             f"{f_where}: cut_short '{CUT_SHORT_REBUILD}' applies to ior datasets only"
         )
+    f_variants = _parseVariants(
+        f_obj.get("variants"), f_where, f_kind, "variants" in f_obj
+    )
     f_grid = f_default_grid
     if "grid" in f_obj:
         f_grid = _parseGrid(f_obj["grid"], f"{f_where}.grid")
+    if f_kind in _VARIANTS_KINDS:
+        _validateVariantGrid(f_grid, f_where, f_kind)
     return DatasetSpec(
         f_output,
         f_kind,
@@ -558,6 +730,7 @@ def _parseDataset(f_obj: Any, f_index: int, f_default_grid: Selection) -> Datase
         f_grid,
         f_fill,
         f_cut_short,
+        f_variants,
     )
 
 
@@ -609,6 +782,11 @@ def _parseFigure(
             raise PaperDataError(f"{f_where_series}: stripes must be an integer")
         f_op = _requireString(f_item, "op", f_where_series)
         f_kind = f_kinds_by_out[f_norm_dataset]
+        if f_kind in _VARIANTS_KINDS:
+            raise PaperDataError(
+                f"{f_where_series}: dataset '{f_dataset}' has kind '{f_kind}' and cannot be "
+                f"referenced by figures"
+            )
         f_allowed_ops = KINDS[f_kind]["series_ops"]
         if f_op not in f_allowed_ops:
             f_choices = (
@@ -1161,6 +1339,431 @@ def _backfillEpocppEffective(
             f_rows[f_key] = list(f_row) + f_fresh[f_key][f_width:]
 
 
+def _blockSizeBytes(f_block_size: str) -> int:
+    """Parse a positive block size token (e.g. '64K', '1M', '8M') into bytes for sorting."""
+    f_text = f_block_size.strip().upper()
+    f_units = {"K": 1024, "M": 1024 * 1024, "G": 1024 * 1024 * 1024}
+    if f_text and f_text[-1] in f_units and _INT_RE.match(f_text[:-1]):
+        f_num = int(f_text[:-1])
+        if f_num > 0:
+            return f_num * f_units[f_text[-1]]
+        raise PaperDataError(f"block size must be positive: {f_block_size!r}")
+    if _INT_RE.match(f_text):
+        f_num = int(f_text)
+        if f_num > 0:
+            return f_num
+        raise PaperDataError(f"block size must be positive: {f_block_size!r}")
+    raise PaperDataError(f"cannot sort unrecognized block size {f_block_size!r}")
+
+
+def _decimalValue(f_cell: str, f_what: str) -> Decimal:
+    """Parse f_cell as a finite Decimal, raising PaperDataError on invalid input."""
+    f_stripped = f_cell.strip()
+    if not f_stripped or f_stripped.lower().lstrip("+-") in ("nan", "inf", "infinity"):
+        raise PaperDataError(f"{f_what}: {f_cell!r} is not a finite number")
+    if not _NUMBER_RE.match(f_stripped):
+        raise PaperDataError(f"{f_what}: {f_cell!r} is not a number")
+    try:
+        return Decimal(f_stripped)
+    except InvalidOperation:
+        raise PaperDataError(f"{f_what}: {f_cell!r} is not a valid decimal number")
+
+
+def _quantizeTwo(f_value: Decimal) -> str:
+    """Quantize a Decimal to two decimal places using ROUND_HALF_UP."""
+    try:
+        return str(f_value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    except InvalidOperation:
+        raise PaperDataError(f"{f_value!r} is too large to write with two decimals")
+
+
+def _discoverVariantPairs(
+    f_source_dir: str, f_output: str
+) -> Dict[str, Tuple[str, str]]:
+    """Discover paired variant directories (:base, :run) under f_source_dir."""
+    from lsmiotool.lib import compare, variants
+
+    try:
+        f_entries = sorted(os.listdir(f_source_dir))
+    except OSError as f_err:
+        raise PaperDataError(f"{f_output}: cannot list {f_source_dir}: {f_err}")
+    f_valid_runs: List[Tuple[Any, str]] = []
+    for f_entry in f_entries:
+        f_path = os.path.join(f_source_dir, f_entry)
+        if not os.path.isdir(f_path):
+            continue
+        f_res = variants.VariantReverseResolver.resolve(f_entry)
+        if f_res is None:
+            continue
+        if not os.path.isfile(os.path.join(f_path, "lsm-report.csv")):
+            continue
+        f_valid_runs.append((f_res, f_path))
+    f_pairs = compare.pairDirectories(f_valid_runs)
+    f_by_name: Dict[str, Tuple[str, str]] = {}
+    for f_pair in f_pairs:
+        if f_pair.variant == "default":
+            raise PaperDataError(
+                f"{f_output}: paired archive uses reserved variant name 'default' "
+                f"under {f_source_dir}"
+            )
+        if f_pair.variant in f_by_name:
+            raise PaperDataError(
+                f"{f_output}: multiple paired archives found for variant '{f_pair.variant}' "
+                f"under {f_source_dir}"
+            )
+        f_by_name[f_pair.variant] = (f_pair.base_dir, f_pair.run_dir)
+    if not f_by_name:
+        raise PaperDataError(
+            f"{f_output}: no paired variant directories found under {f_source_dir}"
+        )
+    return f_by_name
+
+
+def _selectedVariantGrid(
+    f_grid: Selection, f_all_keys: Sequence[RowKey], f_where: str
+) -> Tuple[List[int], List[int], List[str], List[str]]:
+    """Resolve the ordered (nodes, stripes, block_sizes, ops) selectors for variants."""
+    _validateVariantGrid(f_grid, f_where, "variants-raw")
+    f_nodes = (
+        list(f_grid.nodes)
+        if f_grid.nodes is not None
+        else sorted({f_k[0] for f_k in f_all_keys})
+    )
+    f_stripes = (
+        list(f_grid.stripes)
+        if f_grid.stripes is not None
+        else sorted({f_k[1] for f_k in f_all_keys})
+    )
+    f_block_sizes = (
+        list(f_grid.block_sizes)
+        if f_grid.block_sizes is not None
+        else sorted({f_k[2] for f_k in f_all_keys}, key=_blockSizeBytes)
+    )
+    f_op_rank = {"write": 0, "read": 1}
+    f_ops = (
+        list(f_grid.ops)
+        if f_grid.ops is not None
+        else sorted(
+            {f_k[3] for f_k in f_all_keys}, key=lambda f_o: (f_op_rank.get(f_o, 2), f_o)
+        )
+    )
+    return f_nodes, f_stripes, f_block_sizes, f_ops
+
+
+def _loadVariantReports(
+    f_spec: DatasetSpec, f_data_dir: str
+) -> Tuple[
+    List[str],
+    Dict[str, Tuple[Dict[RowKey, List[str]], Dict[RowKey, List[str]]]],
+]:
+    """Discover paired variant directories and load their (:base, :run) lsm-report.csv files."""
+    f_source_dir = os.path.join(f_data_dir, f_spec.source)
+    f_pairs = _discoverVariantPairs(f_source_dir, f_spec.output)
+    if f_spec.variants is not None:
+        f_names = [f_v.name for f_v in f_spec.variants]
+    else:
+        f_names = sorted(f_pairs)
+    f_missing = [f_name for f_name in f_names if f_name not in f_pairs]
+    if f_missing:
+        raise PaperDataError(
+            f"{f_spec.output}: requested variant(s) not found in paired archive "
+            f"{f_spec.source}: {', '.join(f_missing)}"
+        )
+    f_reports: Dict[str, Tuple[Dict[RowKey, List[str]], Dict[RowKey, List[str]]]] = {}
+    for f_name in f_names:
+        f_base_dir, f_run_dir = f_pairs[f_name]
+        f_base_rows = readReport(os.path.join(f_base_dir, "lsm-report.csv"))
+        f_run_rows = readReport(os.path.join(f_run_dir, "lsm-report.csv"))
+        f_reports[f_name] = (f_base_rows, f_run_rows)
+    return f_names, f_reports
+
+
+def _variantMetrics(
+    f_row: Sequence[str], f_what: str
+) -> Optional[Tuple[Decimal, Decimal, Decimal]]:
+    """Extract (Max, Min, Mean) MiB/s Decimals from an lsm-report.csv row, or None when
+    all three cells are empty (a failed run)."""
+    if len(f_row) < 7:
+        raise PaperDataError(f"{f_what}: row has fewer than 7 columns")
+    f_cells = (f_row[4].strip(), f_row[5].strip(), f_row[6].strip())
+    if not any(f_cells):
+        return None
+    if not all(f_cells):
+        raise PaperDataError(
+            f"{f_what}: row has only some of its measurements (Max, Min, Mean)"
+        )
+    return (
+        _decimalValue(f_cells[0], f"{f_what} Max"),
+        _decimalValue(f_cells[1], f"{f_what} Min"),
+        _decimalValue(f_cells[2], f"{f_what} Mean"),
+    )
+
+
+def _buildVariantsRaw(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
+    """Build a variants-raw TSV from paired (:base, :run) lsm-report.csv archives."""
+    f_names, f_reports = _loadVariantReports(f_spec, f_data_dir)
+    f_all_keys: List[RowKey] = []
+    for f_base_rows, f_run_rows in f_reports.values():
+        f_all_keys.extend(f_base_rows.keys())
+        f_all_keys.extend(f_run_rows.keys())
+    f_nodes, f_stripes, f_block_sizes, f_ops = _selectedVariantGrid(
+        f_spec.grid, f_all_keys, f_spec.output
+    )
+    f_ordered_keys = [
+        (f_n, f_s, f_b, f_o)
+        for f_s in f_stripes
+        for f_b in f_block_sizes
+        for f_o in f_ops
+        for f_n in f_nodes
+    ]
+    # Verify all paired :base reports agree on Max, Min, Mean for each grid key.
+    f_default_metrics: Dict[RowKey, Optional[Tuple[Decimal, Decimal, Decimal]]] = {}
+    f_placeholders: List[RowKey] = []
+    f_empty: List[RowKey] = []
+    for f_key in f_ordered_keys:
+        f_seen_vals: Optional[Tuple[str, str, str]] = None
+        f_seen_name: Optional[str] = None
+        f_first_dec: Optional[Tuple[Decimal, Decimal, Decimal]] = None
+        for f_name in f_names:
+            f_base_rows = f_reports[f_name][0]
+            if f_key not in f_base_rows:
+                if f_spec.missing == MISSING_ERROR:
+                    raise PaperDataError(
+                        f"{f_spec.output}: no :base run for variant '{f_name}' "
+                        f"{_describe(f_key)}"
+                    )
+                continue
+            f_base_metrics = _variantMetrics(
+                f_base_rows[f_key],
+                f"{f_spec.output}: variant '{f_name}' :base {_describe(f_key)}",
+            )
+            if f_base_metrics is None:
+                if f_spec.missing == MISSING_ERROR:
+                    raise PaperDataError(
+                        f"{f_spec.output}: :base run for variant '{f_name}' "
+                        f"{_describe(f_key)} has no data"
+                    )
+                f_empty.append(f_key)
+                continue
+            f_max_d, f_min_d, f_mean_d = f_base_metrics
+            f_norm = (
+                _quantizeTwo(f_max_d),
+                _quantizeTwo(f_min_d),
+                _quantizeTwo(f_mean_d),
+            )
+            if f_seen_vals is None:
+                f_seen_vals = f_norm
+                f_seen_name = f_name
+                f_first_dec = (f_max_d, f_min_d, f_mean_d)
+            elif f_norm != f_seen_vals:
+                raise PaperDataError(
+                    f"{f_spec.output}: paired :base reports disagree for {_describe(f_key)}: "
+                    f"'{f_seen_name}' has {f_seen_vals}, '{f_name}' has {f_norm}"
+                )
+        f_default_metrics[f_key] = f_first_dec
+    f_lines = ["\t".join(VARIANTS_RAW_HEADER)]
+    for f_key in f_ordered_keys:
+        f_n, f_s, f_b, f_o = f_key
+        f_dec = f_default_metrics[f_key]
+        if f_dec is None:
+            if f_key not in f_empty:
+                f_placeholders.append(f_key)
+            f_lines.append(
+                "\t".join(["default", str(f_n), str(f_s), f_b, f_o] + ["nan"] * 6)
+            )
+        else:
+            f_max_d, f_min_d, f_mean_d = f_dec
+            f_max_gib = _quantizeTwo(f_max_d / Decimal(1024))
+            f_max_s = _quantizeTwo(f_max_d)
+            f_lines.append(
+                "\t".join(
+                    [
+                        "default",
+                        str(f_n),
+                        str(f_s),
+                        f_b,
+                        f_o,
+                        f_max_s,
+                        _quantizeTwo(f_min_d),
+                        _quantizeTwo(f_mean_d),
+                        f_max_gib,
+                        f_max_s,
+                        "0.00",
+                    ]
+                )
+            )
+    for f_name in f_names:
+        f_base_rows, f_run_rows = f_reports[f_name]
+        for f_key in f_ordered_keys:
+            f_n, f_s, f_b, f_o = f_key
+            if f_key not in f_run_rows or f_key not in f_base_rows:
+                if f_spec.missing == MISSING_ERROR:
+                    f_side = ":run" if f_key not in f_run_rows else ":base"
+                    raise PaperDataError(
+                        f"{f_spec.output}: no {f_side} run for variant '{f_name}' "
+                        f"{_describe(f_key)}"
+                    )
+                f_placeholders.append(f_key)
+                f_lines.append(
+                    "\t".join([f_name, str(f_n), str(f_s), f_b, f_o] + ["nan"] * 6)
+                )
+                continue
+            f_run_metrics = _variantMetrics(
+                f_run_rows[f_key],
+                f"{f_spec.output}: variant '{f_name}' :run {_describe(f_key)}",
+            )
+            f_base_metrics = _variantMetrics(
+                f_base_rows[f_key],
+                f"{f_spec.output}: variant '{f_name}' :base {_describe(f_key)}",
+            )
+            if f_run_metrics is None or f_base_metrics is None:
+                if f_spec.missing == MISSING_ERROR:
+                    f_side = ":run" if f_run_metrics is None else ":base"
+                    raise PaperDataError(
+                        f"{f_spec.output}: {f_side} run for variant '{f_name}' "
+                        f"{_describe(f_key)} has no data"
+                    )
+                f_empty.append(f_key)
+                f_lines.append(
+                    "\t".join([f_name, str(f_n), str(f_s), f_b, f_o] + ["nan"] * 6)
+                )
+                continue
+            f_max_d, f_min_d, f_mean_d = f_run_metrics
+            f_base_max_d = f_base_metrics[0]
+            if f_base_max_d <= 0:
+                raise PaperDataError(
+                    f"{f_spec.output}: variant '{f_name}' :base {_describe(f_key)} has "
+                    f"non-positive Max ({f_base_max_d})"
+                )
+            f_max_gib = _quantizeTwo(f_max_d / Decimal(1024))
+            f_delta_pct = _quantizeTwo(
+                ((f_max_d - f_base_max_d) / f_base_max_d) * Decimal(100)
+            )
+            f_lines.append(
+                "\t".join(
+                    [
+                        f_name,
+                        str(f_n),
+                        str(f_s),
+                        f_b,
+                        f_o,
+                        _quantizeTwo(f_max_d),
+                        _quantizeTwo(f_min_d),
+                        _quantizeTwo(f_mean_d),
+                        f_max_gib,
+                        _quantizeTwo(f_base_max_d),
+                        f_delta_pct,
+                    ]
+                )
+            )
+    f_provenance = [f"{f_spec.source}: {len(f_lines) - 1} rows"]
+    return DatasetResult(
+        f_spec,
+        f_lines,
+        f_provenance,
+        sorted(set(f_placeholders)),
+        f_empty=sorted(set(f_empty)),
+    )
+
+
+def _buildVariantsSummary(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
+    """Build a variants-summary TSV from paired (:base, :run) lsm-report.csv archives."""
+    if f_spec.variants is None:
+        raise PaperDataError(
+            f"{f_spec.output}: variants is required for variants-summary datasets"
+        )
+    _validateVariantGrid(f_spec.grid, f_spec.output, "variants-summary")
+    f_names, f_reports = _loadVariantReports(f_spec, f_data_dir)
+    f_stripe = f_spec.grid.stripes[0]
+    f_nodes = list(f_spec.grid.nodes)
+    f_block_sizes = list(f_spec.grid.block_sizes)
+    f_ops = list(f_spec.grid.ops)
+    f_col_keys: List[RowKey] = [
+        (f_n, f_stripe, f_b, f_o)
+        for f_b in f_block_sizes
+        for f_n in f_nodes
+        for f_o in f_ops
+    ]
+    f_header = (
+        ["ypos", "variant", "family"]
+        + [
+            f"{f_o[0]}{f_n}_{f_b.lower()}_pct"
+            for f_b in f_block_sizes
+            for f_n in f_nodes
+            for f_o in f_ops
+        ]
+        + [
+            f"{f_o[0]}{f_n}_{f_b.lower()}_gib"
+            for f_b in f_block_sizes
+            for f_n in f_nodes
+            for f_o in f_ops
+        ]
+    )
+    f_lines = ["\t".join(f_header)]
+    f_placeholders: List[RowKey] = []
+    f_empty: List[RowKey] = []
+    f_total = len(f_spec.variants)
+    for f_idx, f_vspec in enumerate(f_spec.variants):
+        f_name = f_vspec.name
+        f_base_rows, f_run_rows = f_reports[f_name]
+        f_pct_cells: List[str] = []
+        f_gib_cells: List[str] = []
+        for f_key in f_col_keys:
+            if f_key not in f_run_rows or f_key not in f_base_rows:
+                if f_spec.missing == MISSING_ERROR:
+                    f_side = ":run" if f_key not in f_run_rows else ":base"
+                    raise PaperDataError(
+                        f"{f_spec.output}: no {f_side} run for variant '{f_name}' "
+                        f"{_describe(f_key)}"
+                    )
+                f_placeholders.append(f_key)
+                f_pct_cells.append("nan")
+                f_gib_cells.append("nan")
+                continue
+            f_run_metrics = _variantMetrics(
+                f_run_rows[f_key],
+                f"{f_spec.output}: variant '{f_name}' :run {_describe(f_key)}",
+            )
+            f_base_metrics = _variantMetrics(
+                f_base_rows[f_key],
+                f"{f_spec.output}: variant '{f_name}' :base {_describe(f_key)}",
+            )
+            if f_run_metrics is None or f_base_metrics is None:
+                if f_spec.missing == MISSING_ERROR:
+                    f_side = ":run" if f_run_metrics is None else ":base"
+                    raise PaperDataError(
+                        f"{f_spec.output}: {f_side} run for variant '{f_name}' "
+                        f"{_describe(f_key)} has no data"
+                    )
+                f_empty.append(f_key)
+                f_pct_cells.append("nan")
+                f_gib_cells.append("nan")
+                continue
+            f_max_d = f_run_metrics[0]
+            f_base_max_d = f_base_metrics[0]
+            if f_base_max_d <= 0:
+                raise PaperDataError(
+                    f"{f_spec.output}: variant '{f_name}' :base {_describe(f_key)} has "
+                    f"non-positive Max ({f_base_max_d})"
+                )
+            f_pct_cells.append(
+                _quantizeTwo(((f_max_d - f_base_max_d) / f_base_max_d) * Decimal(100))
+            )
+            f_gib_cells.append(_quantizeTwo(f_max_d / Decimal(1024)))
+        f_ypos = str(f_total - 1 - f_idx)
+        f_lines.append(
+            "\t".join([f_ypos, f_name, str(f_vspec.family)] + f_pct_cells + f_gib_cells)
+        )
+    f_provenance = [f"{f_spec.source}: {len(f_names)} variants"]
+    return DatasetResult(
+        f_spec,
+        f_lines,
+        f_provenance,
+        sorted(set(f_placeholders)),
+        f_empty=sorted(set(f_empty)),
+    )
+
+
 def buildDataset(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
     """Build the lines of one TSV (header first, no line ends) from its reports.
 
@@ -1170,6 +1773,10 @@ def buildDataset(f_spec: DatasetSpec, f_data_dir: str) -> DatasetResult:
             is outside the grid; a stitch or placeholder rule applies to no run; or a run
             is missing or has no measurements and the spec says missing is an error.
     """
+    if f_spec.kind == "variants-raw":
+        return _buildVariantsRaw(f_spec, f_data_dir)
+    if f_spec.kind == "variants-summary":
+        return _buildVariantsSummary(f_spec, f_data_dir)
     f_kind_spec = KINDS[f_spec.kind]
     f_report = f_kind_spec["report"]
     f_rows = readReport(os.path.join(f_data_dir, f_spec.source, f_report))
